@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_js::functions::{Highlighted, HighlightedGuard};
+use brrrty_js::functions::{Highlighted, HighlightedGuard, MarkdownReloads, PrismLoad, PrismStep};
 use brrrty_prism::grammar::{GrammarId, Grammars, grammars, grammars_1_23};
 use brrrty_prism::{AllLoaded, Languages, Refusal};
 
@@ -511,12 +511,25 @@ impl SyntaxHighlight {
 
     /// Records what the site's own markdown-it `highlighted` in the Markdown that
     /// [`Self::library_markdown`] let through, as highlighting it here does.
+    ///
+    /// Gives how often a code block in a page's content has its class before any page. A layout is
+    /// rendered after all content, in Node as in 11ty, so there it is right as Node wrote it.
     pub fn library_rendered(
         &self,
         highlighted: &[Highlighted],
         file: &Path,
-    ) -> Result<(), (String, Error)> {
+    ) -> Result<Option<usize>, (String, Error)> {
+        let mut times = None;
         for h in highlighted {
+            RECORD.with(|r| match r.borrow_mut().as_mut() {
+                Some(rec) => {
+                    if let Some(reloads) = &h.reloads {
+                        times = Some(reloads.times);
+                    }
+                    rec.follow_steps(h);
+                }
+                None => self.yaml.note_steps(h.steps.clone()),
+            });
             if let Some((language, _)) = &h.front_matter {
                 let mut page = self.page();
                 page.at(file, 0);
@@ -540,7 +553,7 @@ impl SyntaxHighlight {
                 });
             }
         }
-        Ok(())
+        Ok(times)
     }
 
     /// Whether some page changes a grammar, as far as is known.
@@ -870,6 +883,22 @@ impl Page<'_> {
                     "Brrrty doesn't have Prism's `{aliased}` grammar yet"
                 )));
             }
+            follow_node();
+            // Prism's loader loads what the language requires too.
+            let steps = (g.keys_after_loading(&aliased).into_iter().flatten())
+                .filter(|key| *key != &aliased && !self.state.keys.contains(*key))
+                .chain([&aliased])
+                .map(|id| PrismStep::Load(id.clone(), PrismLoad::Once));
+            RECORD.with(|r| match r.borrow_mut().as_mut() {
+                Some(rec) => {
+                    for step in steps {
+                        if !rec.steps.contains(&step) {
+                            rec.steps.push(step);
+                        }
+                    }
+                }
+                None => self.yaml.note_steps(steps.collect()),
+            });
             self.state.keys.insert(aliased.clone());
             if let Some(keys) = g.keys_after_loading(&aliased) {
                 self.state.keys.extend(keys.iter().cloned());
@@ -1141,6 +1170,14 @@ pub(crate) struct Record {
     pub before: YamlBefore,
     /// Each time the site's own markdown-it was given Markdown with fences.
     pub library: Vec<LibraryRender>,
+    /// What the page loaded in Prism and its code blocks in Markdown, in order: what settles how
+    /// often 11ty writes the class of those ([`class_twice`]).
+    pub steps: Vec<PrismStep>,
+    /// When the installed Prism loads Markdown again, if Node highlighted such a block.
+    pub reloads: Option<Arc<MarkdownReloads>>,
+    /// The config highlighted such a block outside the page's own Markdown (in a filter), and its
+    /// class was there more often than before any page. That follows the order Node is asked in.
+    pub more_apart: bool,
 }
 
 /// Adds to the record what the page's calls into Node highlighted since.
@@ -1149,6 +1186,8 @@ fn follow_node() {
         RECORD.with(|r| {
             let mut r = r.borrow_mut();
             let Some(rec) = r.as_mut() else { return };
+            rec.follow_steps(&h);
+            rec.more_apart |= h.more;
             if !rec.node_yaml && rec.apart.is_none() {
                 rec.apart = h.front_matter;
             }
@@ -1156,6 +1195,16 @@ fn follow_node() {
             rec.loaded_yaml |= h.loaded_yaml;
             rec.node_yaml |= h.loaded_yaml;
         });
+    }
+}
+
+impl Record {
+    /// Takes what a call into Node did in Prism.
+    fn follow_steps(&mut self, h: &Highlighted) {
+        self.steps.extend(h.steps.iter().cloned());
+        if h.reloads.is_some() {
+            self.reloads.clone_from(&h.reloads);
+        }
     }
 }
 
@@ -1197,7 +1246,16 @@ pub(crate) enum Stage {
 /// a page's content loads is in its [`Record`]: every load is in one or the
 /// other, so none can be missed when front matter depends on it.
 #[derive(Debug, Default)]
-pub(crate) struct YamlLoads(Mutex<(Stage, HashSet<Stage>)>);
+pub(crate) struct YamlLoads(Mutex<(Stage, HashSet<Stage>)>, Mutex<Apart>);
+
+/// What was loaded in Prism outside a page's own content.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Apart {
+    /// Before any page's content.
+    pub before: Vec<PrismStep>,
+    /// While it is rendered, and it isn't known when.
+    pub during: Vec<PrismStep>,
+}
 
 impl YamlLoads {
     fn lock(&self) -> std::sync::MutexGuard<'_, (Stage, HashSet<Stage>)> {
@@ -1215,6 +1273,27 @@ impl YamlLoads {
         if brrrty_js::functions::take_yaml_apart() {
             self.note();
         }
+        let steps = brrrty_js::functions::take_steps_apart();
+        if !steps.is_empty() {
+            self.note_steps(steps);
+        }
+    }
+
+    fn note_steps(&self, steps: Vec<PrismStep>) {
+        let stage = self.lock().0;
+        let mut apart = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        match stage {
+            Stage::Data => apart.before.extend(steps),
+            Stage::Content => apart.during.extend(steps),
+            // After every page's content.
+            Stage::Layouts => {}
+        }
+    }
+
+    /// What was loaded in Prism outside the pages' content so far.
+    pub fn steps_apart(&self) -> Apart {
+        self.follow_node();
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn note(&self) {
@@ -1279,6 +1358,111 @@ impl Drop for Recording {
         let previous = self.previous.take();
         RECORD.with(|r| *r.borrow_mut() = previous);
     }
+}
+
+/// The problem for a page whose code blocks in Markdown 11ty may write with the class twice.
+pub(crate) const CLASS_TWICE: &str = "it has Markdown with a fenced code block in a language, and 11ty writes its language class twice when a page it rendered earlier loaded a language that makes Prism load Markdown again (YAML or regex, say)";
+
+/// The pages (by their place in `pages`) with a code block in Markdown whose class 11ty may write
+/// more often than `reloads.times`, as Prism may have loaded Markdown again before it. `pages` are
+/// the steps of each page in 11ty's order, and whether its place among the others isn't known.
+pub(crate) fn class_twice(
+    pages: &[(&[PrismStep], bool)],
+    apart: &Apart,
+    reloads: &MarkdownReloads,
+) -> Vec<usize> {
+    let loads = |steps: &'_ [PrismStep]| -> Vec<(String, PrismLoad)> {
+        let known = steps.iter().filter_map(|step| match step {
+            PrismStep::Load(id, how) if reloads.after.contains_key(id) => Some((id.clone(), *how)),
+            _ => None,
+        });
+        known.collect()
+    };
+    // Loaded at a time that isn't known: by then, all of it may be there.
+    let mut any_time = loads(&apart.during);
+    for (steps, unplaced) in pages {
+        if *unplaced {
+            any_time.extend(loads(steps));
+        }
+    }
+    any_time.sort_by(|a, b| (&a.0, a.1 as u8).cmp(&(&b.0, b.1 as u8)));
+    any_time.dedup();
+    let before = loads(&apart.before);
+
+    // What is surely there, and what may be.
+    let mut sure: HashSet<&str> = reloads.first.iter().map(String::as_str).collect();
+    let mut maybe = sure.clone();
+    maybe.extend(before.iter().map(|(id, _)| id.as_str()));
+    let again = |id: &str, how: PrismLoad, sure: &HashSet<&str>, maybe: &HashSet<&str>| {
+        // The plugin loads Markdown only when it isn't there.
+        (how == PrismLoad::Always || (!sure.contains(id) && id != "markdown"))
+            && reloads.again(id, maybe)
+    };
+    let mut twice = (before.iter()).any(|(id, how)| again(id, *how, &sure, &maybe));
+    let once = |how: PrismLoad| how != PrismLoad::Maybe;
+    sure.extend(
+        (before.iter())
+            .filter(|(_, how)| once(*how))
+            .map(|(id, _)| id.as_str()),
+    );
+    maybe.extend(any_time.iter().map(|(id, _)| id.as_str()));
+    let any_twice = |sure: &HashSet<&str>, maybe: &HashSet<&str>| {
+        (any_time.iter()).any(|(id, how)| again(id, *how, sure, maybe))
+    };
+    twice |= any_twice(&sure, &maybe);
+
+    let mut found = Vec::new();
+    for (at, (steps, unplaced)) in pages.iter().enumerate() {
+        if *unplaced {
+            continue;
+        }
+        let mut here = false;
+        for step in *steps {
+            match step {
+                PrismStep::Block => here |= twice,
+                PrismStep::Load(id, how) if !twice && reloads.after.contains_key(id) => {
+                    twice = again(id, *how, &sure, &maybe);
+                    let new = maybe.insert(id);
+                    if once(*how) {
+                        sure.insert(id);
+                    }
+                    twice |= new && any_twice(&sure, &maybe);
+                }
+                PrismStep::Load(..) => {}
+            }
+        }
+        if here {
+            found.push(at);
+        }
+    }
+    // Any page may come before one whose place isn't known.
+    if twice {
+        let blocks = |steps: &[PrismStep]| steps.contains(&PrismStep::Block);
+        let late = (pages.iter().enumerate()).filter(|(_, (steps, late))| *late && blocks(steps));
+        found.extend(late.map(|(at, _)| at));
+    }
+    found
+}
+
+/// `html` with each Markdown code block's language class `times` times at most, as before Prism
+/// added its hooks again.
+pub fn class_times(html: &str, times: usize) -> String {
+    const OPEN: &str = "<span class=\"token code-block ";
+    let mut parts = html.split(OPEN);
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        out.push_str(OPEN);
+        let (classes, rest) = part.split_at(part.find('"').unwrap_or(0));
+        let mut kept: Vec<&str> = Vec::new();
+        for class in classes.split(' ') {
+            if kept.iter().filter(|c| **c == class).count() < times {
+                kept.push(class);
+            }
+        }
+        out.push_str(&kept.join(" "));
+        out.push_str(rest);
+    }
+    out
 }
 
 /// The problem for a fence whose front matter 11ty highlights as YAML only

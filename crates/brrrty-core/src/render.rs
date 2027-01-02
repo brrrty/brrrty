@@ -1160,9 +1160,13 @@ impl Pipeline<'_> {
                 .with_help("11ty stops the build when its Markdown library throws; fix the library or the Markdown it chokes on")
             })?;
             if let Some(plugin) = self.highlight {
-                plugin
+                // Node wrote the class as often as its own order of the pages had it.
+                if let Some(times) = plugin
                     .library_rendered(&highlighted, file)
-                    .map_err(problem)?;
+                    .map_err(problem)?
+                {
+                    return Ok(crate::plugins::syntaxhighlight::class_times(&html, times));
+                }
             }
             return Ok(html);
         }

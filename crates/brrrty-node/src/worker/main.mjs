@@ -13781,7 +13781,7 @@ function finishRequest(req, run, reply) {
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   if (s.unproven) reply.unproven = true;
-  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
+  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined || s.highlighted.steps !== undefined)) reply.highlighted = s.highlighted;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

@@ -770,31 +770,73 @@ function fenceNames(source, name) {
   return false;
 }
 
-// Whether `PrismLoader` loads YAML for the language `name`: it is YAML or requires it.
-function yamlLoader({ prismRequire, versions, version }) {
+// Prism's own list of its languages, and `idOf`: the one that a name given to the plugin stands for.
+function prismComponents({ prismRequire, versions, version }) {
   let languages;
   try {
     ({ languages } = prismRequire("prismjs/components.json"));
   } catch {
-    languages = { yaml: { alias: "yml" } };
+    languages = { yaml: { alias: "yml" }, markdown: { alias: "md", optional: "yaml" } };
   }
   const known = new Map();
   for (const [id, { alias }] of Object.entries(languages)) for (const a of [alias ?? []].flat()) known.set(a, id);
-  const loads = (name) => {
-    const id = Object.hasOwn(languages, name) ? name : known.get(name);
-    return id === "yaml" || (id !== undefined && [languages[id].require ?? []].flat().some(loads));
+  const idOf = (name) => (Object.hasOwn(languages, name) ? name : known.get(name));
+  const named = (name) => {
+    const plain = versions[version].noDiffLanguages ? name : name.replace(/^diff-/, "");
+    return idOf(plain === "njk" || plain === "nunjucks" ? "jinja2" : plain);
   };
-  const answers = new Map();
-  return (name) => {
-    if (!answers.has(name)) answers.set(name, loads(versions[version].noDiffLanguages ? name : name.replace(/^diff-/, "")));
-    return answers.get(name);
+  // What `PrismLoader` loads for the language `id`: what it requires, and itself.
+  const loads = (id, found = new Set()) => {
+    if (id === undefined || found.has(id) || !Object.hasOwn(languages, id)) return found;
+    for (const r of [languages[id].require ?? []].flat()) loads(r, found);
+    return found.add(id);
   };
+  return { languages, idOf, named, loads };
+}
+
+// What Prism's loader loads again after each language, if it is there by then: `{ id: [ids] }`, with
+// only what can lead to Markdown. As in its `dependencies.js`: the languages that one modifies, and
+// those that depend on it in any way, directly or not.
+function markdownReloads({ languages }) {
+  const ids = Object.keys(languages).filter((id) => id !== "meta");
+  const listed = (id, ...kinds) => kinds.flatMap((kind) => languages[id]?.[kind] ?? []);
+  const needs = new Map();
+  const needsOf = (id) => {
+    let all = needs.get(id);
+    if (all !== undefined) return all;
+    needs.set(id, (all = new Set()));
+    for (const d of listed(id, "require", "optional", "modify", "peerDependencies")) {
+      all.add(d);
+      for (const deeper of needsOf(d)) all.add(deeper);
+    }
+    return all;
+  };
+  const after = new Map(ids.map((id) => [id, new Set(listed(id, "modify"))]));
+  for (const id of ids) for (const d of needsOf(id)) after.get(d)?.add(id);
+  const leads = new Set(["markdown"]);
+  for (let size = 0; size !== leads.size; ) {
+    size = leads.size;
+    for (const id of ids) if ([...after.get(id)].some((next) => leads.has(next))) leads.add(id);
+  }
+  return Object.fromEntries([...leads].map((id) => [id, [...(after.get(id) ?? [])].filter((next) => leads.has(next))]));
 }
 
 // What the running request did in the installed plugin's Prism, which goes back with its reply, so
 // each page's part in 11ty's order is known: `loaded` YAML, `asked` for YAML that was there, or
 // `needs` it for Markdown's front matter in code of that language (`yaml`: whether it had it).
 const highlighted = () => (S().highlighted ??= { loaded: false });
+
+// Adds to what the request did, in order, what settles how often a code block in Markdown has its
+// class: each time Prism loads Markdown it adds its hooks again, and the class is written once more.
+// `id` is a language loaded; `how`: `once` (it is there from then on), `always` (it is loaded even
+// if it was there), or `maybe`. Without one, the step is such a code block.
+function prismStep(id, how) {
+  const steps = (highlighted().steps ??= []);
+  const last = steps.at(-1);
+  if (id === undefined ? last === "block" : last?.[0] === id && last[1] === how) return;
+  if (how === "once" && steps.some((step) => step[0] === id && step[1] === "once")) return;
+  steps.push(id === undefined ? "block" : [id, how]);
+}
 
 // The place in the site's code, or in a package's, that called the worker: `file:line:column`.
 function callingPlace(below) {
@@ -829,7 +871,26 @@ function watchYaml(pkg) {
     return undefined;
   }
   const { languages } = Prism;
-  const loadsYaml = yamlLoader(pkg);
+  const components = prismComponents(pkg);
+  const reloads = markdownReloads(components);
+  const answers = new Map();
+  // What the plugin loads for the language `name`, of what matters here.
+  const loadsFor = (name) => {
+    if (!answers.has(name)) {
+      const all = components.loads(components.named(name));
+      answers.set(name, { yaml: all.has("yaml"), ids: [...all].filter((id) => Object.hasOwn(reloads, id)) });
+    }
+    return answers.get(name);
+  };
+  const loadsYaml = (name) => loadsFor(name).yaml;
+  const followed = (key) => {
+    const id = typeof key === "string" ? components.idOf(key) : undefined;
+    return id !== undefined && Object.hasOwn(reloads, id) ? id : undefined;
+  };
+  const leadsTo = (from, to, seen = new Set([from])) =>
+    reloads[from].some((next) => next === to || (!seen.has(next) && leadsTo(next, to, seen.add(next))));
+  // How often Markdown's hooks are there.
+  const hooks = () => (Prism.hooks?.all?.["after-tokenize"] ?? []).filter((hook) => String(hook).includes("code-block")).length;
   const isYaml = (key) => typeof key === "string" && loadsYaml(key);
   const frontMatter = () => languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
   const watch = {
@@ -839,12 +900,20 @@ function watchYaml(pkg) {
     // `starting`: the plugin itself runs, which 11ty does as it loads the config.
     starting: false,
     loadsYaml,
+    // What there was before any page, and how often a code block then has its class.
+    reloads: {
+      after: reloads,
+      first: Object.keys(reloads).filter((id) => languages[id] !== undefined),
+      times: Math.max(1, hooks() + (languages.markdown === undefined ? 1 : 0)),
+    },
+    hooks,
+    loadsFor,
+    has: (id) => Object.hasOwn(languages, id),
     frontMatter,
     yaml: () => quietly(() => languages.yaml),
     // Whether front matter gets that YAML: not if Markdown was loaded first, without the loader.
     everywhere: () => watch.fixed && (languages.markdown === undefined || frontMatter()?.inside !== undefined),
   };
-  if (watch.fixed) return watch;
   let quiet = false;
   const quietly = (read) => {
     const was = quiet;
@@ -855,36 +924,28 @@ function watchYaml(pkg) {
       quiet = was;
     }
   };
-  // Loading YAML makes Prism load Markdown again if it is there, which adds its hooks once more, and
-  // each of them writes the class of a code block in Markdown. `again`: the hooks added so, which
-  // are there a second time. Another language that was loaded since has new ones, and keeps them.
-  // `hooksBefore`: the lists before the load, until the next look at them.
-  const again = new Set();
-  let hooksBefore;
-  const hooks = () => Object.entries(Prism.hooks?.all ?? {});
-  const settleHooks = () => {
-    if (hooksBefore === undefined) return;
-    for (const [name, list] of hooks()) {
-      const before = hooksBefore.get(name) ?? [];
-      const sources = new Set(before.map(String));
-      for (const hook of list) if (!before.includes(hook) && sources.has(String(hook))) again.add(hook);
-    }
-    hooksBefore = undefined;
+  // Other code than the plugin looks a language up, and may load it if it isn't there.
+  const lookedUp = (id, below) => {
+    if (quiet || watch.highlighting || watch.starting || watch.reloads.first.includes(id)) return;
+    if (S().highlighted?.steps?.some((step) => step[0] === id)) return;
+    if (callingPlace(below).replace(/^file:\/\//, "").startsWith(folder)) return;
+    prismStep(id, "maybe");
   };
-  // Runs `highlight` with Prism's hooks as they are before any YAML is loaded.
-  watch.beforeYaml = (highlight) => {
-    if (again.size === 0) return highlight();
-    const { all } = Prism.hooks;
-    const were = hooks();
-    for (const [name, list] of were) all[name] = list.filter((hook) => !again.has(hook));
-    try {
-      return highlight();
-    } finally {
-      // With what the highlighting itself added.
-      for (const [name, list] of were) all[name] = [...list, ...all[name].filter((hook) => !list.includes(hook))];
+  // A language is put there, by other code than the plugin if `highlighting` isn't set.
+  let outside = { did: undefined, id: undefined };
+  const loaded = (id) => {
+    if (watch.highlighting) return;
+    if (watch.starting) {
+      if (!watch.reloads.first.includes(id)) watch.reloads.first.push(id);
+      return;
     }
+    const did = highlighted();
+    // Prism's loader loads it again after the one before.
+    if (outside.did === did && outside.id !== id && leadsTo(outside.id, id)) return prismStep(id, "maybe");
+    if (outside.did === did && outside.id === id && did.steps.at(-1)[0] === id) return;
+    outside = { did, id };
+    prismStep(id, did.steps?.some((step) => step[0] === id && step[1] === "maybe") ? "once" : "always");
   };
-  watch.settleHooks = settleHooks;
   const loaders = new Set();
   const missed = new WeakMap();
   const asked = (below) => {
@@ -899,9 +960,6 @@ function watchYaml(pkg) {
     else if (!did.loaded) did.asked = true;
   };
   const put = (key, value) => {
-    if (!watch.fixed && !watch.starting && Object.hasOwn(languages, "markdown")) {
-      hooksBefore ??= new Map(hooks().map(([name, list]) => [name, [...list]]));
-    }
     // On the object itself, for code that holds it from before.
     const get = () => {
       asked(get);
@@ -917,14 +975,20 @@ function watchYaml(pkg) {
   const traps = {
     get(target, key) {
       if (isYaml(key)) asked(traps.get);
+      const id = followed(key);
+      if (id !== undefined) lookedUp(id, traps.get);
       return quietly(() => target[key]);
     },
     has(target, key) {
       if (isYaml(key)) asked(traps.has);
+      const id = followed(key);
+      if (id !== undefined) lookedUp(id, traps.has);
       return key in target;
     },
     getOwnPropertyDescriptor(target, key) {
       if (isYaml(key)) asked(traps.getOwnPropertyDescriptor);
+      const id = followed(key);
+      if (id !== undefined) lookedUp(id, traps.getOwnPropertyDescriptor);
       const d = Reflect.getOwnPropertyDescriptor(target, key);
       return d?.get ? { value: quietly(d.get), writable: true, enumerable: true, configurable: true } : d;
     },
@@ -933,13 +997,21 @@ function watchYaml(pkg) {
       return Reflect.ownKeys(target);
     },
     set(target, key, value) {
-      if (isYaml(key)) put(key, value);
+      if (isYaml(key) && !watch.fixed) put(key, value);
       else target[key] = value;
+      const id = followed(key);
+      if (id !== undefined) loaded(id);
       return true;
     },
     defineProperty(target, key, d) {
-      if (!isYaml(key) || !("value" in d)) return Reflect.defineProperty(target, key, d);
+      const id = followed(key);
+      if (!isYaml(key) || watch.fixed || !("value" in d)) {
+        const done = Reflect.defineProperty(target, key, d);
+        if (done && id !== undefined) loaded(id);
+        return done;
+      }
       put(key, d.value);
+      if (id !== undefined) loaded(id);
       return true;
     },
   };
@@ -951,7 +1023,6 @@ function watchYaml(pkg) {
 // pages gives it. Prism highlights it as YAML when YAML was loaded before, which here follows the
 // order Node is asked in. In a page's Markdown the answer is known fence by fence (`rendering.yaml`,
 // then what the page's own fences load), and only that fence is given it: Prism stays as it was.
-// Without YAML, a fence is highlighted without the hooks that loading it added (`beforeYaml`).
 //
 // `watching()`: see `watchYaml`; nothing while the config loads.
 function followFrontMatter(found, { prismRequire }, rendering, watching) {
@@ -967,23 +1038,33 @@ function followFrontMatter(found, { prismRequire }, rendering, watching) {
   };
   return (code, language, ...rest) => {
     const watch = watching();
-    if (watch === undefined || watch.fixed) return found(code, language, ...rest);
-    const name = String(language ?? "").split("/")[0];
-    const did = highlighted();
-    if (watch.loadsYaml(name)) did.loaded = true;
-    const run = () => {
+    if (watch === undefined) return found(code, language, ...rest);
+    const highlight = () => {
       watch.highlighting = true;
       try {
         return found(code, language, ...rest);
       } finally {
         watch.highlighting = false;
-        watch.settleHooks();
       }
     };
-    watch.settleHooks();
-    // A page that 11ty renders before any YAML is there may be rendered here after it.
-    const highlight = () => (rendering.running && !rendering.yaml && !did.loaded ? watch.beforeYaml(run) : run());
+    const name = String(language ?? "").split("/")[0];
     const html = highlight();
+    const { yaml: loadsYaml, ids } = watch.loadsFor(name);
+    for (const id of ids) {
+      // The plugin loads one that Prism has no grammar named for (`js-extras`) at each block.
+      if (!watch.has(id)) prismStep(id, "always");
+      else if (!watch.reloads.first.includes(id)) prismStep(id, "once");
+    }
+    // A code block in a language, in Markdown: Brrrty settles how often its class is written.
+    if (typeof html === "string" && html.includes('<span class="token code-block language-')) {
+      prismStep();
+      const did = highlighted();
+      did.reloads = watch.reloads;
+      if (watch.hooks() > watch.reloads.times) did.more = true;
+    }
+    if (watch.fixed) return html;
+    const did = highlighted();
+    if (loadsYaml) did.loaded = true;
     // Prism escapes `<` in the code, so this is its own.
     if (typeof html !== "string" || !html.includes('<span class="token front-matter')) return html;
     const token = watch.frontMatter();
@@ -1915,11 +1996,17 @@ function configRecorder() {
     const stub = new Proxy({}, {
       get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
     });
+    const before = yamlWatch?.hooks();
     if (yamlWatch) yamlWatch.starting = true;
     try {
       highlighterSource(stub);
     } finally {
-      if (yamlWatch) yamlWatch.starting = false;
+      if (yamlWatch) {
+        yamlWatch.starting = false;
+        // The first time Markdown is loaded is counted already.
+        const added = yamlWatch.hooks() - before;
+        yamlWatch.reloads.times += before === 0 ? Math.max(0, added - 1) : added;
+      }
     }
     if (!found) return found;
     found = followFrontMatter(found, highlighterPackage, rendering, () => yamlWatch);
