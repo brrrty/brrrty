@@ -748,6 +748,7 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
                 Value::Refused(r) if r.read_twice.is_some() => {
                     r.read_twice.as_deref().cloned().unwrap_or(Value::Undefined)
                 }
+                // value-wildcard-ok: only a marked refused value is unwrapped
                 v => v,
             })
             .map(Val::V),
