@@ -3183,3 +3183,96 @@ fn a_template_engine_returning_nothing_for_a_permalink_stops_the_build() {
         }
     }
 }
+
+/// brrrty#1163: a `templateEngineOverride` that names an `addExtension` format runs its
+/// `compile` on the page's text. Expected files are what 11ty 3.1.8 writes.
+const OVERRIDE_CUST: &str = r#"module.exports = (c) => {
+  c.addTemplateFormats(["cust"]);
+  c.addExtension("cust", { compile: (s, inputPath) => async (data) => `CUSTOM ${inputPath} ${data.title} ${data.page.templateSyntax} ${s}` });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_template_engine_override_may_name_a_custom_extension() {
+    if !has_node() {
+        return;
+    }
+    let page = |engines: &str| {
+        format!(
+            "---\nlayout: base.njk\ntitle: C\ntemplateEngineOverride: {engines}\n---\n*{{{{ title }}}}*\n"
+        )
+    };
+    let names = ["md", "cust", "html", "njk", "liquid"];
+    let mut files = vec![
+        ("eleventy.config.js".to_string(), OVERRIDE_CUST.to_string()),
+        (
+            "src/_includes/base.njk".to_string(),
+            "[{{ content | safe }}] {{ page.templateSyntax }} {{ page.outputFileExtension }}\n"
+                .to_string(),
+        ),
+        ("src/up.md".to_string(), page("\"CUST, html\"")),
+    ];
+    for ext in names {
+        files.push((format!("src/one-{ext}.{ext}"), page("cust")));
+        files.push((format!("src/two-{ext}.{ext}"), page("\"cust,md\"")));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&files);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let read =
+        |name: &str| fs::read_to_string(t.path().join(format!("_site/{name}/index.html"))).unwrap();
+    for ext in names {
+        assert_eq!(
+            read(&format!("one-{ext}")),
+            format!("[CUSTOM ./src/one-{ext}.{ext} C cust *{{{{ title }}}}*\n] cust html\n")
+        );
+        assert_eq!(
+            read(&format!("two-{ext}")),
+            format!(
+                "[<p>CUSTOM ./src/two-{ext}.{ext} C cust,md <em>{{{{ title }}}}</em></p>\n] cust,md html\n"
+            )
+        );
+    }
+    assert_eq!(
+        read("up"),
+        "[CUSTOM ./src/up.md C cust *{{ title }}*\n] cust html\n"
+    );
+}
+
+/// brrrty#1163: what Brrrty doesn't follow of such an override is refused by a message that
+/// says the extension is known.
+#[test]
+fn an_override_naming_a_custom_extension_says_what_it_does_not_follow() {
+    if !has_node() {
+        return;
+    }
+    let page = |more: &str| format!("---\ntemplateEngineOverride: cust\n{more}---\nx\n");
+    let (link, computed, plain) = (
+        page("permalink: \"/x-{{ title }}.html\"\n"),
+        page("eleventyComputed:\n  a: \"{{ 1 }}\"\n"),
+        "x\n",
+    );
+    let t = site(&[
+        ("eleventy.config.js", OVERRIDE_CUST),
+        ("src/link.md", &link),
+        ("src/computed.md", &computed),
+        ("src/dir/dir.json", r#"{"templateEngineOverride":"cust"}"#),
+        ("src/dir/data.md", plain),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(!out.contains("unknown template language"), "{out}");
+    for why in [
+        "has a `permalink` string",
+        "has a computed string (`eleventyComputed",
+        "not in the page's own front matter",
+    ] {
+        assert!(out.contains(why), "{why}: {out}");
+    }
+}
