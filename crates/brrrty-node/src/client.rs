@@ -4750,10 +4750,10 @@ impl JsRuntime for Worker {
     }
 
     fn print_of(&mut self, f: FnHandle) -> Option<String> {
-        match self.what_read(f, "print") {
-            Some(Value::String(print)) => Some(print.to_string()),
-            _ => None,
-        }
+        let Value::String(print) = self.what_read(f, "print")? else {
+            return None;
+        };
+        Some(print.to_string())
     }
 
     fn kept_calls(&self) -> Option<KeptFile> {

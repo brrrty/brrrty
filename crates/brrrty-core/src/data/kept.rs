@@ -97,7 +97,8 @@ pub(super) fn key(
 
 /// The kind and the text of an answer, or `None` for one that isn't kept.
 fn encode(d: &Decoded, args: &[Value]) -> Option<(u8, Vec<u8>)> {
-    if !d.is_exact() || d.buffer || d.kept {
+    let is_text = matches!(d.value, Value::String(_));
+    if !d.is_exact() || d.buffer || d.kept || d.safe && !is_text {
         return None;
     }
     Some(match &d.value {
@@ -110,11 +111,18 @@ fn encode(d: &Decoded, args: &[Value]) -> Option<(u8, Vec<u8>)> {
                 (false, true) => (SAFE_TEXT, s.as_bytes().to_vec()),
             }
         }
-        _ if d.safe => return None,
         Value::Null => (NULL, Vec::new()),
         Value::Bool(b) => (if *b { TRUE } else { FALSE }, Vec::new()),
         Value::Number(n) => (NUMBER, n.to_bits().to_le_bytes().to_vec()),
-        _ => return None,
+        Value::Undefined
+        | Value::Array(_)
+        | Value::Object(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => return None,
     })
 }
 
@@ -125,10 +133,13 @@ fn decode(kind: u8, text: &[u8], args: &[Value]) -> Option<Decoded> {
         TRUE => Value::Bool(true),
         NUMBER => Value::Number(f64::from_bits(u64::from_le_bytes(text.try_into().ok()?))),
         TEXT | SAFE_TEXT => Value::String(std::str::from_utf8(text).ok()?.into()),
-        SAME | SAFE_SAME => match args.first()? {
-            Value::String(s) => Value::String(s.clone()),
-            _ => return None,
-        },
+        SAME | SAFE_SAME => {
+            let first = args.first()?;
+            if !matches!(first, Value::String(_)) {
+                return None;
+            }
+            first.clone()
+        }
         _ => return None,
     };
     Some(Decoded {
