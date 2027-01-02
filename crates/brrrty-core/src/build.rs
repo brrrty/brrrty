@@ -615,6 +615,8 @@ struct Shared<'a> {
     sets_page_date_first: bool,
     /// `EleventyVersion::page_has_template_syntax` for the site.
     page_has_template_syntax: bool,
+    /// `EleventyVersion::locates_paginated_pages_before_computed_data` for the site.
+    locates_before_computed: bool,
     /// `EleventyVersion::lists_a_paginated_pages_own_keys_first` for the site.
     paginated_keys_first: bool,
     /// `EleventyVersion::page_has_raw_input` for the site.
@@ -3249,7 +3251,12 @@ impl Place<'_, '_> {
                         data
                     }
                 };
-                let data = keys_first(with_location(data, &found));
+                // (before 2.0.0-canary.9 only where there is none).
+                let data = if self.plan.is_some() && !self.shared.locates_before_computed {
+                    data
+                } else {
+                    keys_first(with_location(data, &found))
+                };
                 let mut undefined = BTreeSet::new();
                 let Applied {
                     data,
@@ -6279,6 +6286,8 @@ fn build_once(
             .strips_folder_date_from_slug(),
         sets_page_date_first: brrrty_js::eleventy_version(&root).sets_page_date_first(),
         page_has_template_syntax: brrrty_js::eleventy_version(&root).page_has_template_syntax(),
+        locates_before_computed: brrrty_js::eleventy_version(&root)
+            .locates_paginated_pages_before_computed_data(),
         paginated_keys_first: brrrty_js::eleventy_version(&root)
             .lists_a_paginated_pages_own_keys_first(),
         page_has_raw_input: brrrty_js::eleventy_version(&root).page_has_raw_input(),

@@ -280,6 +280,13 @@ impl EleventyVersion {
         self.major() >= 2 && self.canary_2().is_none_or(|n| n >= 5)
     }
 
+    /// Whether a paginated page has its `page.url` and `page.outputPath` before its computed data
+    /// runs: from 2.0.0-canary.9 (`src/Plugins/Pagination.js` at the 11ty tags; the order of the
+    /// keys probed on 1.0.2 and 2.0.1). Before, computed data sets them, as on any other page.
+    pub fn locates_paginated_pages_before_computed_data(&self) -> bool {
+        self.major() >= 2 && self.canary_2().is_none_or(|n| n >= 9)
+    }
+
     /// Whether a paginated page's `page` lists the keys set for that page (`url`, `outputPath`
     /// and computed ones) before the template's: from 2.0.0-canary.9, the first with `ProxyWrap`
     /// in `src/Plugins/Pagination.js`, until 3.1.1 turned it round (11ty/eleventy#3849). Read at
@@ -289,7 +296,7 @@ impl EleventyVersion {
         let mut next = || numbers.next().unwrap_or(0);
         let version = (next(), next(), next());
         let before_3_1_1 = version < (3, 1, 1) || self.raw.starts_with("3.1.1-");
-        self.major() >= 2 && self.canary_2().is_none_or(|n| n >= 9) && before_3_1_1
+        self.locates_paginated_pages_before_computed_data() && before_3_1_1
     }
 
     /// Whether `page` has `rawInput`: from 3.0.0-alpha.5 (read in `src/Template.js`; output
