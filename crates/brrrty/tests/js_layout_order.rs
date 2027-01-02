@@ -492,3 +492,68 @@ fn a_data_file_whose_function_waits_is_refused_even_if_it_covers_every_page() {
         assert!(said.contains("that waits"), "{data}: {said}");
     }
 }
+
+/// A config that adds `.foo` data files, with `parser` and its other options.
+fn adds_foo(parser: &str) -> String {
+    format!(
+        "module.exports = (c) => {{\n  c.addDataExtension(\"foo\", {{ parser: {parser} }});\n  c.addCollection(\"inputs\", (api) => api.getAll().map((p) => p.inputPath));\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    )
+}
+
+const SLEEP: &str = "await new Promise((r) => setTimeout(r, 200));";
+
+/// 11ty calls an added format's parser for each template and adds each when its own call is done
+/// (brrrty#1739): `d b e` on 11ty 3.1.8, Node 18 to 24.
+#[test]
+fn a_data_file_whose_parser_waits_is_not_given_a_place() {
+    if !has_node() {
+        return;
+    }
+    let timer = format!("async () => {{ {SLEEP} return {{ k: 1 }}; }}");
+    let reads = "async (path) => ({ k: await require(\"node:fs\").promises.readFile(path, \"utf8\") }), read: false";
+    let returns = "() => new Promise((r) => setTimeout(() => r({ k: 1 }), 200))";
+    for parser in [timer.as_str(), reads, returns] {
+        let config = adds_foo(parser);
+        // One file for one page, and one that covers every page.
+        for file in ["../src/e.11tydata.foo", "../src/src.11tydata.foo"] {
+            match added_in_src(&[("../eleventy.config.js", config.as_str()), (file, "1\n")]) {
+                Ok(order) => assert_eq!(
+                    order, "./src/d.md;./src/b.liquid;./src/e.md;",
+                    "{parser} {file}"
+                ),
+                Err(said) => assert!(said.contains("that waits"), "{parser} {file}: {said}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_data_file_whose_parser_does_not_wait_keeps_its_place() {
+    if !has_node() {
+        return;
+    }
+    for parser in [
+        "async () => ({ k: 1 })",
+        "() => ({ k: 1 })",
+        "async () => ({ k: await Promise.resolve(1) })",
+        "async () => ({ k: 1 }), read: false",
+    ] {
+        let config = adds_foo(parser);
+        let config = ("../eleventy.config.js", config.as_str());
+        // The second pair of files covers different pages, which is no clash where neither waits.
+        for files in [
+            vec![config, ("../src/e.11tydata.foo", "1\n")],
+            vec![
+                config,
+                ("../src/d.11tydata.foo", "1\n"),
+                ("../src/e.11tydata.foo", "1\n"),
+            ],
+        ] {
+            assert_eq!(
+                added_in_src(&files).as_deref(),
+                Ok("./src/d.md;./src/e.md;./src/b.liquid;"),
+                "{parser} {files:?}"
+            );
+        }
+    }
+}
