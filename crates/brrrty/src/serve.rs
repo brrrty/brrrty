@@ -709,13 +709,14 @@ impl Session {
         self.staging.join(format!("build-{}", self.next_build))
     }
 
-    /// [`Session::build_noting`], with what the site's code writes meanwhile kept in `written`.
+    /// Build into a fresh folder. Gives whether it had no errors, its problems, and the folder
+    /// when it did; a failed build's folder is removed at once.
     fn build(&mut self) -> Built {
         let log = self.staging.join(written::LOG);
         let _ = fs::create_dir_all(&self.staging);
         let _ = fs::write(&log, "");
         brrrty_node::log_writes(&self.root, Some(&log));
-        let built = self.build_noting();
+        let built = self.run_build();
         let last = std::mem::replace(&mut self.written, written::Written::read(&log));
         if self.follow_up {
             self.written = std::mem::take(&mut self.written).after(last);
@@ -723,9 +724,8 @@ impl Session {
         built
     }
 
-    /// Build into a fresh folder. Gives whether it had no errors, its problems, and the folder
-    /// when it did; a failed build's folder is removed at once.
-    fn build_noting(&mut self) -> Built {
+    /// The build itself, for [`Session::build`], which notes what the site's code writes during it.
+    fn run_build(&mut self) -> Built {
         let color = self.settings.color;
         let failed = |problems| Built {
             ok: false,
