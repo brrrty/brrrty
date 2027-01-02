@@ -202,9 +202,11 @@ function refusalIn(e) {
 function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
   let engine = null;
 
-  const addFilter = (name, fn) => {
+  // `site`: a function of the config's, whose `catch` counts.
+  const addFilter = (name, fn, site) => {
     engine.registerFilter(name, function (...args) {
-      return fn.apply(typeof this.context?.get === "function" ? withLiquidPage(this, this.context) : this, args);
+      const self = typeof this.context?.get === "function" ? withLiquidPage(this, this.context) : this;
+      return site ? noteInner(fn, () => fn.apply(self, args)) : fn.apply(self, args);
     });
   };
   const addShortcode = (name, paired, fn) => {
@@ -227,7 +229,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
         const scope = major < 3 ? ctx.getAll() : ctx;
         for (const arg of liquidArguments(this.brrrtyArgs)) args.push(yield engine.evalValue(arg, scope));
         if (paired) args.unshift(yield engine.renderer.renderTemplates(this.brrrtyBody, ctx));
-        return yield fn.apply(withLiquidPage({ ctx }, ctx), args);
+        return yield noteInner(fn, () => fn.apply(withLiquidPage({ ctx }, ctx), args));
       },
     });
   };
@@ -307,7 +309,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     // The config's filters, then those Brrrty has under a name of their own or in their place.
     const ours = new Set(host.filters);
     for (const f of functions) {
-      if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !lostIn(f, "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn);
+      if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !lostIn(f, "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn, true);
     }
     for (const name of ours) addFilter(name, hostFilter(name, host.i18n));
   };

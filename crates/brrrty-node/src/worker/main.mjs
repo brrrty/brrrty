@@ -112,6 +112,11 @@ function freshState() {
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // How often content was read, or asked for before it was there.
+    contentReads: 0,
+    contentTraps: 0,
+    // The site's function inside one of Brrrty's runners that may have caught 11ty's error.
+    catcher: null,
     // The function the call just ran, and whether it gave a value though a content read threw.
     ran: null,
     swallowed: false,
@@ -10390,6 +10395,7 @@ function fillContent(req) {
     const get = () => {
       const s = S();
       s.itemReadIds.add(id);
+      s.contentReads++;
       s.noteChanges?.();
       return v;
     };
@@ -10424,7 +10430,10 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, wh
     }
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
-      if (id !== undefined) S().itemTrapIds.add(id);
+      if (id !== undefined) {
+        S().itemTrapIds.add(id);
+        S().contentTraps++;
+      }
     }
     throw refuse(why);
   };
@@ -11369,6 +11378,26 @@ function mayCatch(fn) {
     catching.set(fn, (found = typeof own === "function" && /\bcatch\b/.test(Function.prototype.toString.call(own))));
   }
   return found;
+}
+
+// Brrrty's own runners. A `catch` of theirs isn't the site's: they pass the error on, and the
+// site's functions they call are looked at where they are called (`noteInner`).
+const ownRunners = new WeakSet();
+
+const catcherName = (fn) => registeredAs.get(fn) ?? fnNamed(fn).name;
+
+// Calls the site's function `fn` from inside a runner, by `run`, and notes it if it may have caught
+// the error of content read in it.
+function noteInner(fn, run) {
+  const s = S();
+  const [reads, traps] = [s.contentReads, s.contentTraps];
+  const note = (value) => {
+    // It returned though a read threw, or it has a `catch` and read content.
+    if (s.contentTraps !== traps || (s.contentReads !== reads && mayCatch(fn))) s.catcher ??= catcherName(fn);
+    return value;
+  };
+  const value = run();
+  return value && typeof value.then === "function" ? value.then(note) : note(value);
 }
 
 // Why a call that just ran can't be used, if it can't.
@@ -12902,6 +12931,7 @@ async function handle(req) {
         if (typeof f?.fn === "function" && (f.kind === "filter" || f.kind === "shortcode" || f.kind === "pairedShortcode")) {
           registeredAs.set(f.fn, `the ${f.kind === "filter" ? "filter" : "shortcode"} \`${f.name}\``);
         }
+        if (f?.kind?.endsWith("Runner")) ownRunners.add(f.fn);
       }
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
@@ -13881,12 +13911,13 @@ function finishRequest(req, run, reply) {
     if (reply.refused !== undefined) reply.refuser = s.refuser;
     s.refuser = null;
   }
-  const { ran, swallowed } = s;
+  const { ran, swallowed, catcher: inner } = s;
+  s.catcher = null;
   s.ran = null;
   s.swallowed = false;
   if (s.itemReadIds.size || s.itemTrapIds.size) {
     // 11ty renders the page once where the function catches its error.
-    const catcher = swallowed || mayCatch(ran) ? (registeredAs.get(ran) ?? fnNamed(ran).name) : null;
+    const catcher = inner ?? (!ownRunners.has(ran) && (swallowed || mayCatch(ran)) ? catcherName(ran) : null);
     if (catcher !== null) reply.catches = catcher;
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];

@@ -126,7 +126,7 @@ fn content_read_without_a_catch_is_written() {
 const NUNJUCKS: &str = r#"class Template {
   constructor(src, env, path) { this.src = src; this.env = env; }
   render(ctx) {
-    const read = (f) => ctx.collections.all.map((p) => p.url + "=" + JSON.stringify(f(p)) + "\\n").join("");
+    const read = (f) => ctx.collections.all.map((p) => p.url + "=" + JSON.stringify(f(p)) + "\n").join("");
     if (this.src === "{{READ}}") return read((p) => p.templateContent);
     if (this.src === "{{SAFE}}") return read((p) => this.env.getFilter("safeContent")(p));
     return this.src;

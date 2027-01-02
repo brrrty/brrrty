@@ -1301,7 +1301,7 @@ function njkRunner(env, functions, values) {
           `calls the filter \`${name}\`, which reads more than ${readsMax.toLocaleString("en-US")} properties of the site's data in one call; 11ty does that in milliseconds, but Brrrty runs a site's own filters through a layer that watches what they read, which costs about a microsecond a read (so at least ${(readsMax / 1e6).toFixed(1)} s a call and every page that calls it pays that), so a filter like that on every page of a big site makes the build far slower than 11ty. Brrrty refuses the pages that call it`,
         );
       try {
-        return fn.apply(ctx ? thisOf(ctx) : {}, args);
+        return noteInner(fn, () => fn.apply(ctx ? thisOf(ctx) : {}, args));
       } finally {
         [readMeter.n, readMeter.max, readMeter.over] = [was + readMeter.n, wasMax, wasOver];
       }
