@@ -127,16 +127,8 @@ impl DirDataIndex {
             paths.retain(|p| !ported.contains(p));
             for shown in &paths {
                 let full = input.join(shown.strip_prefix(input_rel).unwrap_or(shown));
-                if is_custom(shown, formats.data) {
-                    if js.on() {
-                        let r = js.load(&full, shown, true);
-                        let template = input_rel.join(rel);
-                        match runs.iter_mut().find(|(f, _)| f == shown) {
-                            Some((_, list)) => list.push((template, r)),
-                            None => runs.push((shown.clone(), vec![(template, r)])),
-                        }
-                        continue;
-                    }
+                let custom = is_custom(shown, formats.data);
+                if custom && !js.on() {
                     let file = LocalFile::Failed(
                         Problem::error(
                             codes::DATA_JS_UNSUPPORTED,
@@ -147,7 +139,8 @@ impl DirDataIndex {
                     index.files.insert(shown.clone(), file);
                     continue;
                 }
-                if rhai::is_js(&shown.to_string_lossy()) && js.on() {
+                // Every file Node reads, so that whatever waited is recorded.
+                if js.on() && (custom || rhai::is_js(&shown.to_string_lossy())) {
                     let r = js.load(&full, shown, true);
                     index.waiting.insert(shown.clone(), js.waited(&full));
                     let template = input_rel.join(rel);
@@ -205,7 +198,7 @@ impl DirDataIndex {
         matches!(self.files.get(file), Some(LocalFile::JsRan(..)))
     }
 
-    /// Where the JavaScript file `file` waits for something: 11ty adds its templates when that is
+    /// Where `file`, a JavaScript one or one of an added format, waits for something: 11ty adds its templates when that is
     /// done, after those that wait for less.
     pub fn waits(&self, file: &Path) -> DataWait {
         self.waiting.get(file).copied().unwrap_or_default()
