@@ -14189,6 +14189,28 @@ fn page_keys_are_in_each_versions_order() {
     }
 }
 
+/// With no language named, 11ty 1 takes `renderTemplate`'s text as plain HTML: it has no
+/// `page.templateSyntax` to go by (`src/Plugins/RenderPlugin.js`; corpus `probe/1721b`,
+/// `1721d-render`).
+#[test]
+fn render_template_without_a_language_is_plain_text_on_eleventy_1() {
+    for (version, shown) in [("1.0.2", "{{ 1 | plus: 1 }}"), ("2.0.1", "2")] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let t = site(&[
+            ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+            ("brrrty.config.rhai", "config.add_plugin(\"render\");\n"),
+            (
+                "index.liquid",
+                "{% renderTemplate %}{{ 1 | plus: 1 }}{% endrenderTemplate %}",
+            ),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(html, shown, "{version}");
+    }
+}
+
 /// Two pages moved to one path collide, as in 11ty, which checks after the callbacks.
 #[test]
 fn js_collection_moving_two_pages_to_one_path_collides() {
