@@ -22,6 +22,8 @@
 //   refused        {"$x": "<what it is>"}
 //   stand-in       {"$x": "<what it is>", "$w": <0, or 1 for an object, 2 for an array>}  (a part of the data Brrrty has as one that can't cross, handed back: that part again, refused where it is read)
 //   plain data     {"$j": <the value as JSON>}  (a data file's whole value only: see `plainText`)
+//   the same, with  {"$J": <JSON with {"$i": n} and {"$u": 1} in it>}  (as above)
+//   shared parts
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -377,64 +379,173 @@ function standsAlone(text) {
   return !/\{"\$(?:i|f|x|P)":/.test(text);
 }
 
+// What `plainText` met in a value, for finding out later whether any of it changed: each list and
+// object with its prototype, its keys (null for a list, which has its indexes) and its values.
+class FlatRecord {
+  parts = [];
+  protos = [];
+  keys = [];
+  values = [];
+  // Whether every property is as an assignment makes it. Otherwise this says too little.
+  ordinary = true;
+
+  add(part, proto, keys, values) {
+    this.parts.push(part);
+    this.protos.push(proto);
+    this.keys.push(keys);
+    this.values.push(values);
+  }
+
+  // Whether all of it is as it was. The parts are those the value leads to for as long as each of
+  // them holds the same values, so nothing has to be followed.
+  holds() {
+    for (let n = 0; n < this.parts.length; n++) {
+      const part = this.parts[n];
+      const keys = this.keys[n];
+      const values = this.values[n];
+      if (Object.getPrototypeOf(part) !== this.protos[n] || ownSymbols(part).length !== 0) return false;
+      const names = ownNames(part);
+      if (keys === null) {
+        // Its indexes, and `length`.
+        if (part.length !== values.length || names.length !== values.length + 1 || !ownDescriptor(part, "length").writable) return false;
+      } else if (names.length !== keys.length) {
+        return false;
+      }
+      for (let i = 0; i < values.length; i++) {
+        if (keys !== null && names[i] !== keys[i]) return false;
+        const d = ownDescriptor(part, keys === null ? i : keys[i]);
+        if (d === undefined || d.value !== values[i] || !isOrdinary(d)) return false;
+      }
+    }
+    return true;
+  }
+
+  // What `completeRecord` asks of an object, as it was then.
+  reader() {
+    const at = new Map(this.parts.map((part, n) => [part, n]));
+    return {
+      proto: (x) => this.protos[at.get(x)],
+      // Each key with its descriptor.
+      properties: (x) => {
+        const [keys, values] = [this.keys[at.get(x)], this.values[at.get(x)]];
+        const all = new Map(values.map((value, i) => [keys === null ? String(i) : keys[i], { value, writable: true, enumerable: true, configurable: true }]));
+        if (keys === null) all.set("length", { value: values.length, writable: true, enumerable: false, configurable: false });
+        return all;
+      },
+    };
+  }
+}
+
+function isOrdinary(d) {
+  return d.writable === true && d.enumerable && d.configurable;
+}
+
 // The JSON text of `root` as `{"$j": root}` (`text`; `entries` is more than its record holds), where `root` is plain data: what its wire form would
 // say, with no wire form to build. Undefined for anything else (`encodeValue` says what it is).
-// Plain data is plain objects and lists of strings, booleans, null and finite numbers, each object
-// and list reached once, with nothing JavaScript or `JSON.stringify` would read differently, and no
-// key starting with `$` (so nothing in it reads as a wire form). It reads no getter and runs no code
-// of the site's.
+// Plain data is plain objects and lists of strings, booleans, null and finite numbers, with nothing
+// JavaScript or `JSON.stringify` would read differently, and no key starting with `$` (so nothing in
+// it reads as a wire form). It reads no getter and runs no code of the site's.
+// Where it holds `undefined`, or a list or object that 11ty passes as it is in several places, the
+// text is `{"$J": ...}`, with the wire forms of those in it: `{"$u": 1}`, and `{"$i": n}` for each
+// place after the first.
 // `parts`, empty, gets every object and list of `root` where it is plain data, and is left empty
-// otherwise.
-function plainText(root, parts) {
+// otherwise. `record`, a `FlatRecord`, gets what is in them.
+function plainText(root, parts, record) {
   if (root === null || typeof root !== "object") return undefined;
   if (Object.prototype.toJSON !== undefined || Array.prototype.toJSON !== undefined) return undefined;
   let entries = 0;
   // What this walk met is marked with its number (see `metBefore`).
   const turn = ++comparisons;
-  function plain(v, depth) {
+  // The lists and objects around the one the walk is at.
+  const around = [];
+  // Whether each of `parts` was passed as it is there (see `enc`), and the place in `parts` of the
+  // first `numbered` that were. Only a value with a part in a second place needs those.
+  const asItIs = [];
+  const places = new Map();
+  let numbered = 0;
+
+  function placeOf(v) {
+    for (; numbered < parts.length; numbered++) {
+      if (asItIs[numbered] && !places.has(parts[numbered])) places.set(parts[numbered], numbered);
+    }
+    return places.get(v);
+  }
+
+  // The text of `v`, or "" where that is what `JSON.stringify` gives. Undefined: it isn't plain.
+  function plain(v, shared) {
     switch (typeof v) {
       case "string":
-        return wellFormed(v);
+        return wellFormed(v) ? "" : undefined;
       case "number":
-        return Number.isFinite(v) && !Object.is(v, -0);
+        return Number.isFinite(v) && !Object.is(v, -0) ? "" : undefined;
       case "boolean":
-        return true;
+        return "";
+      case "undefined":
+        return '{"$u":1}';
       case "object":
         break;
       default:
-        return false;
+        return undefined;
     }
-    if (v === null) return true;
-    if (depth >= MAX_DEPTH || unwrapHook(v) !== v || utilTypes.isProxy(v) || computedObjects.has(v) || refHook(v) >= 0) return false;
+    if (v === null) return "";
+    if (around.length >= MAX_DEPTH || unwrapHook(v) !== v || utilTypes.isProxy(v) || computedObjects.has(v) || refHook(v) >= 0) return undefined;
     sentObjects.add(v);
-    if (sentObjects.metBefore(v, turn)) return false;
-    if (objectIsFrozen(v) && !frozenByUs.has(v)) return false;
+    if (objectIsFrozen(v) && !frozenByUs.has(v)) return undefined;
     const proto = Object.getPrototypeOf(v);
-    const names = ownNames(v);
-    if (ownSymbols(v).length) return false;
-    if (proto === Array.prototype && Array.isArray(v)) {
-      // Its indexes, every one, and `length`.
-      if (names.length !== v.length + 1 || lentLists.has(v)) return false;
-      for (let i = 0; i < v.length; i++) {
-        const d = ownDescriptor(v, i);
-        if (d === undefined || !d.enumerable || !("value" in d) || !plain(d.value, depth + 1)) return false;
-      }
-    } else if (proto === Object.prototype || proto === null) {
-      for (const key of names) {
-        if (key.charCodeAt(0) === 36 || key === "toJSON" || key === "eleventyComputed" || !wellFormed(key)) return false;
-        const d = ownDescriptor(v, key);
-        if (!d.enumerable || !("value" in d) || (useTraps.has(d.value) && TRAP_KEYS.has(key)) || !plain(d.value, depth + 1)) return false;
-      }
-    } else {
-      return false;
+    const isList = proto === Array.prototype && Array.isArray(v);
+    if (!isList && proto !== Object.prototype && proto !== null) return undefined;
+    const byReference = isList || shared;
+    const again = sentObjects.metBefore(v, turn);
+    if (again) {
+      const place = byReference ? placeOf(v) : undefined;
+      if (place !== undefined) return `{"$i":${place}}`;
+      if (around.includes(v)) return undefined;
     }
+    const names = ownNames(v);
+    if (ownSymbols(v).length) return undefined;
+    if (isList ? names.length !== v.length + 1 || lentLists.has(v) : false) return undefined;
+    const count = isList ? v.length : names.length;
+    const values = new Array(count);
+    // The text of each item so far, once one isn't what `JSON.stringify` gives.
+    let texts = null;
+    around.push(v);
+    for (let i = 0; i < count; i++) {
+      const key = isList ? i : names[i];
+      if (!isList && (key.charCodeAt(0) === 36 || key === "toJSON" || key === "eleventyComputed" || !wellFormed(key))) return undefined;
+      const d = ownDescriptor(v, key);
+      if (d === undefined || !d.enumerable || !("value" in d)) return undefined;
+      if (!isList && useTraps.has(d.value) && TRAP_KEYS.has(key)) return undefined;
+      if (!isOrdinary(d)) record.ordinary = false;
+      values[i] = d.value;
+      const text = plain(d.value, byReference);
+      if (text === undefined) return undefined;
+      if (text !== "" && texts === null) {
+        texts = [];
+        for (let j = 0; j < i; j++) texts.push(itemText(isList, names[j], values[j], ""));
+      }
+      if (texts !== null) texts.push(itemText(isList, key, d.value, text));
+    }
+    around.pop();
+    if (isList && !ownDescriptor(v, "length").writable) record.ordinary = false;
+    if (!again) record.add(v, proto, isList ? null : names, values);
     parts.push(v);
+    asItIs.push(byReference);
     entries += 8 + 6 * names.length;
-    return true;
+    if (texts === null) return "";
+    return isList ? `[${texts.join(",")}]` : `{${texts.join(",")}}`;
   }
-  if (plain(root, 0)) return { text: `{"$j":${JSON.stringify(root)}}`, entries };
-  parts.length = 0;
-  return undefined;
+
+  const text = plain(root, false);
+  if (text === undefined) {
+    parts.length = 0;
+    return undefined;
+  }
+  return { text: text === "" ? `{"$j":${JSON.stringify(root)}}` : `{"$J":${text}}`, entries };
+}
+
+function itemText(isList, key, value, text) {
+  const item = text === "" ? JSON.stringify(value) : text;
+  return isList ? item : `${JSON.stringify(key)}:${item}`;
 }
 
 // Encode `value`. `register(fn)` returns a handle for a function value.

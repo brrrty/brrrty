@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use brrrty_config::DirOptions;
-use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, TransformStage, codes};
+use brrrty_core::{
+    ConfigOptions, CustomPermalink, PassthroughEntry, Problem, TransformPage, TransformStage, codes,
+};
 use brrrty_js::Value;
 use brrrty_js::runtime::{Decoded, JsResult, JsRuntime, PathPart};
 
@@ -377,6 +379,7 @@ pub fn apply(
     ignores.retain(|i| !config.ignores.contains(i));
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
+    config.walk_node_modules = matches!(val("walkNodeModules"), Some(Value::Bool(true)));
 
     if let Some(replaced) = val("replacedFilters") {
         for (engine, names) in [
@@ -683,6 +686,7 @@ pub fn apply(
     // both sides' additions.
     let fmt_err = |m: String| vec![problem(m, Some(&shown), None)];
     let js_returned = get(v, "returned");
+    let compiles = brrrty_js::eleventy_version(root).compiles_custom_permalinks();
     let custom: Vec<brrrty_core::CustomExtension> = match val("extensions") {
         Some(Value::Array(a)) => a
             .iter()
@@ -690,7 +694,11 @@ pub fn apply(
                 Some(brrrty_core::CustomExtension {
                     name: text(get(e, "name"))?,
                     output: text(get(e, "output"))?,
-                    permalink_fn: matches!(get(e, "permalink"), Some(Value::Bool(true))),
+                    permalink: match text(get(e, "permalink")).as_deref() {
+                        Some("function") => CustomPermalink::Function,
+                        Some("unset") if compiles => CustomPermalink::Compile,
+                        _ => CustomPermalink::AsWritten,
+                    },
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                     plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
                     reads_text: matches!(get(e, "readsText"), Some(Value::Bool(true))),

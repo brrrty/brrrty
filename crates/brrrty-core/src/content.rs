@@ -28,7 +28,8 @@ use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
 use crate::plugins::syntaxhighlight::{
-    Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
+    CLASS_TWICE, Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
+    class_twice,
 };
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
@@ -597,6 +598,7 @@ pub(crate) fn render_all(
             if let Some(plugin) = highlight {
                 contents.refuse_changed_grammars(with, plugin, &order, pages);
                 contents.refuse_front_matter_apart(elsewhere.as_ref(), pages);
+                contents.refuse_classes_twice(&order, plugin, pages);
             }
             contents.refuse_second_renders(pages);
             contents.refuse_second_counts(pages, with.surely_before);
@@ -1291,6 +1293,55 @@ impl Contents {
             let p = highlight_problem(e, language, page.job.shown, None);
             self.states[i] = State::Failed(p);
             gone.push(i);
+        }
+        self.refuse_readers(gone);
+    }
+
+    /// Refuses the pages with a code block in Markdown that 11ty may write the class of twice: see
+    /// [`class_twice`]. `order` is the pages in 11ty's order, where a JavaScript template may come
+    /// anywhere.
+    fn refuse_classes_twice(
+        &mut self,
+        order: &[usize],
+        plugin: &SyntaxHighlight,
+        pages: &[ContentPage<'_>],
+    ) {
+        let record = |i: usize| match &self.states[i] {
+            State::Done { highlight, .. } => Some(highlight),
+            _ => None,
+        };
+        let Some(reloads) = (order.iter()).find_map(|&i| record(i)?.reloads.clone()) else {
+            return;
+        };
+        let steps: Vec<(usize, &Record)> = (order.iter())
+            .filter_map(|&i| record(i).filter(|r| !r.steps.is_empty()).map(|r| (i, r)))
+            .collect();
+        // One template's own pages are in order.
+        let alone = (steps.iter()).all(|(i, _)| pages[*i].template == pages[steps[0].0].template);
+        let js = |i: usize| {
+            matches!(
+                pages[i].job.engines,
+                Engines::Js(_) | Engines::JsMarkdown(_)
+            )
+        };
+        let by_page: Vec<_> = (steps.iter())
+            .map(|(i, r)| (&*r.steps, !alone && js(*i)))
+            .collect();
+        let apart = plugin.yaml_loads().steps_apart();
+        let mut gone: Vec<usize> = class_twice(&by_page, &apart, &reloads)
+            .into_iter()
+            .map(|at| steps[at].0)
+            .collect();
+        // Written in a filter, as often as Node's order of the pages had it.
+        for (i, r) in &steps {
+            if r.more_apart && !gone.contains(i) {
+                gone.push(*i);
+            }
+        }
+        for &i in &gone {
+            let e = Error::Unsupported(CLASS_TWICE.into());
+            let p = highlight_problem(e, "markdown", pages[i].job.shown, None);
+            self.states[i] = State::Failed(p);
         }
         self.refuse_readers(gone);
     }

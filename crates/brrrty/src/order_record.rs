@@ -6,10 +6,10 @@
 //! elsewhere. A file that is in none of these kinds counts as code: at worst a check runs that
 //! wasn't needed. So does a lockfile, `package.json` or `.env*` file, even one that is copied.
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -48,6 +48,8 @@ pub struct Watch {
     holds: bool,
     /// Nothing but content changed, but a build without the check failed where one with it passed.
     needs_check: bool,
+    /// The [`Record::id`] of the record this build makes.
+    id: u64,
 }
 
 impl Watch {
@@ -96,7 +98,28 @@ impl Watch {
             kept,
             holds,
             needs_check,
+            // (Keys that are random in each of them.)
+            id: RandomState::new().build_hasher().finish(),
         })
+    }
+
+    /// Let the build keep what the site's functions gave. What is there is used only if the build leaves
+    /// the check out, so for after [`Watch::skip_check`].
+    pub fn keep_calls(&self) {
+        let (Some(folder), Some(name)) = (
+            brrrty_node::cache_folder(&self.root, "kept-calls"),
+            self.file.file_name(),
+        ) else {
+            return;
+        };
+        prune(&folder);
+        let keeps = order_check::Keeps {
+            file: folder.join(name),
+            new: self.id,
+            old: self.kept.as_ref().filter(|_| self.holds).map(|r| r.id),
+            write: brrrty_node::write_whole,
+        };
+        order_check::keep_calls(&self.root, keeps);
     }
 
     /// Leave the check out of this build if nothing but content changed.
@@ -230,6 +253,7 @@ impl Watch {
         });
         let unsettled = unsettled.map(|(f, _)| f.display().to_string());
         Some(Record {
+            id: self.id,
             settings: self.settings,
             node: name_of(&node),
             serial: brrrty_js::serial::requested(&self.root),
@@ -271,7 +295,7 @@ pub fn forget(root: &Path) {
 /// How long a record that no build goes by is kept.
 const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
-/// Remove the records in `folder` of projects that weren't built for a while.
+/// Remove the records in `folder`, or what is kept for them, of projects that weren't built for a while.
 fn prune(folder: &Path) {
     for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let age = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
@@ -717,6 +741,9 @@ impl Rules {
 
 /// What a check that passed held for.
 struct Record {
+    /// What tells this record from any other, of this project too: what functions gave is kept for it
+    /// ([`order_check::kept_calls`]).
+    id: u64,
     settings: u64,
     /// The Node it ran in ([`name_of`]).
     node: String,
@@ -728,7 +755,7 @@ struct Record {
     /// A build that skipped the check failed, and passed when it was made again with it.
     needs_check: bool,
     /// See [`order_check::unsure_after`].
-    unsure_after: Vec<(u64, String)>,
+    unsure_after: Vec<order_check::Unsure>,
     /// See [`order_check::called`].
     called: order_check::Calls,
     rules: Rules,
@@ -803,6 +830,7 @@ impl Record {
                 .collect()
         };
         Some(Record {
+            id: v.get("id")?.as_u64()?,
             settings: v.get("settings")?.as_u64()?,
             node: v.get("node")?.as_str()?.to_string(),
             serial: v.get("serial")?.as_bool()?,
@@ -812,7 +840,13 @@ impl Record {
             },
             needs_check: v.get("needs_check")?.as_bool()?,
             unsure_after: (v.get("unsure_after")?.as_array()?.iter())
-                .map(|n| Some((n.get(0)?.as_u64()?, n.get(1)?.as_str()?.to_string())))
+                .map(|n| {
+                    Some(order_check::Unsure {
+                        handler: n.get(0)?.as_u64()?,
+                        name: n.get(1)?.as_str()?.to_string(),
+                        place: n.get(2)?.as_str().map(str::to_string),
+                    })
+                })
                 .collect::<Option<_>>()?,
             called: order_check::Calls {
                 functions: (v.get("called")?.as_array()?.iter())
@@ -849,12 +883,15 @@ impl Record {
             return None;
         }
         let body = json!({
+            "id": self.id,
             "settings": self.settings,
             "node": self.node,
             "serial": self.serial,
             "unsettled": self.unsettled,
             "needs_check": self.needs_check,
-            "unsure_after": self.unsure_after,
+            "unsure_after": (self.unsure_after.iter())
+                .map(|u| json!([u.handler, u.name, u.place]))
+                .collect::<Vec<_>>(),
             "called": self.called.functions,
             "lists": self.called.lists,
             "rules": self.rules.to_json(),

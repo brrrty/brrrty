@@ -115,13 +115,14 @@ pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
 }
 
 /// The folders Brrrty keeps in the user's cache folder, in `brrrty/`. A build may write any of
-/// them, so `serve` takes no change in one for an edit. `cache_tests` in `serve.rs` lists each.
-pub const CACHE_FOLDERS: [&str; 5] = [
+/// them, so `serve` takes no change in one for an edit. `cache_tests` in `serve.rs` lists each of them.
+pub const CACHE_FOLDERS: &[&str] = &[
     "node-compile-cache",
     "parse-memo",
     "walk-memo",
     "output-folders",
     "order-check",
+    "kept-calls",
 ];
 
 /// Brrrty's folder `name` (one of [`CACHE_FOLDERS`]) in the user's cache folder, or `None` where there is none or it is in
@@ -288,7 +289,8 @@ impl Walks {
 
 /// Write `text` to `file` in the cache folder; whether it could be. Whole or not at all: another
 /// build may be reading. Only time depends on it: a cache folder that can't be written costs that.
-pub(crate) fn write_whole(file: &Path, text: &[u8]) -> bool {
+/// (The kept answers of the site's functions are written with it too: `Watch::keep_calls`.)
+pub fn write_whole(file: &Path, text: &[u8]) -> bool {
     let Some(folder) = file.parent() else {
         return false;
     };

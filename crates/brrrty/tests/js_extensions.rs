@@ -3008,3 +3008,481 @@ fn a_name_from_the_extensions_permalink_goes_in_the_page_number_folder() {
         }
     }
 }
+
+/// A site of one `.foo` page on 11ty `version`, whose extension has `options` besides a
+/// `compile` that changes the first `one` to `two`.
+fn string_permalink_site(version: &str, options: &str, source: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ {options} compile: (input) => () => input.trim().replace("one", "two") }});
+}};
+"#
+    );
+    let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+    site(&[
+        ("eleventy.config.js", &config),
+        ("node_modules/@11ty/eleventy/package.json", &package),
+        ("src/a.foo", source),
+    ])
+}
+
+/// The files `string_permalink_site` writes, relative to `_site`.
+fn string_permalink_output(version: &str, options: &str, source: &str) -> Vec<String> {
+    let t = string_permalink_site(version, options, source);
+    let o = build(t.path());
+    assert!(o.status.success(), "{version} {options}: {}", text(&o));
+    let out = t.path().join("_site");
+    let mut found = Vec::new();
+    let mut dirs = vec![out.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let rel = path.strip_prefix(&out).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Before 11ty 3.0.0-alpha.13 a custom extension's `compile` renders its pages' `permalink`
+/// strings too, unless `compileOptions.permalink` says otherwise (brrrty#1463).
+#[test]
+fn before_11ty_3_compile_renders_the_permalink_string() {
+    if !has_node() {
+        return;
+    }
+    let page = "---\npermalink: /one/index.html\n---\none one\n";
+    let raw = r#"compileOptions: { permalink: "raw" },"#;
+    for (version, options, written) in [
+        ("1.0.2", "", "two/index.html"),
+        ("2.0.1", "", "two/index.html"),
+        ("3.0.0-alpha.12", "", "two/index.html"),
+        ("3.0.0-alpha.13", "", "one/index.html"),
+        ("3.0.0", "", "one/index.html"),
+        ("2.0.1", raw, "one/index.html"),
+        ("2.0.1", "compileOptions: {},", "two/index.html"),
+    ] {
+        assert_eq!(
+            string_permalink_output(version, options, page),
+            [written],
+            "{version} {options}"
+        );
+    }
+    // `""` is falsy, so 11ty renders nothing and uses the default.
+    assert_eq!(
+        string_permalink_output("2.0.1", "", "---\npermalink: \"\"\n---\none\n"),
+        ["a/index.html"]
+    );
+}
+
+/// A `compile` that returns no render function for a permalink leaves the page at its default
+/// path, as 11ty's `_render` does.
+#[test]
+fn before_11ty_3_a_permalink_compile_returning_nothing_gives_the_default_path() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", { compile: (input) => input.startsWith("/") ? undefined : () => input });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+        ),
+        ("src/a.foo", "---\npermalink: /one/index.html\n---\nbody"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "body"
+    );
+}
+
+/// An alias of `11ty.js` hands a permalink string back as it is on 11ty 2.x, also through
+/// `defaultRenderer`, so its own `compile` must not be given the page.
+#[test]
+fn before_11ty_3_an_11ty_js_alias_uses_the_permalink_as_written() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("tpl.js");
+  c.addExtension("tpl.js", { key: "11ty.js", compile: function () {
+    return async function (data) { return await this.defaultRenderer(data); };
+  } });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+        ),
+        (
+            "src/a.tpl.js",
+            "module.exports = { data: { permalink: '/one/index.html' }, render: () => 'x' };",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/one/index.html")).unwrap(),
+        "x"
+    );
+}
+
+/// Only a page's own extension may give no render function for a permalink. 11ty's Markdown and
+/// HTML engines call what the `markdownTemplateEngine` or `htmlTemplateEngine` returned, so
+/// there the build stops, on every version (probed for Markdown on 2.0.1 and 3.1.8).
+#[test]
+fn a_template_engine_returning_nothing_for_a_permalink_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    for (engine, page) in [
+        ("markdownTemplateEngine", "src/a.md"),
+        ("htmlTemplateEngine", "src/a.html"),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ compile: (input) => input.startsWith("/") ? undefined : () => input }});
+  return {{ dir: {{ input: "src" }}, {engine}: "foo" }};
+}};
+"#
+        );
+        for version in ["2.0.1", "3.1.8"] {
+            let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            for permalink in ["/one/index.html", "{ build: /one/index.html }"] {
+                let source = format!("---\npermalink: {permalink}\n---\nbody\n");
+                let t = site(&[
+                    ("eleventy.config.js", &config),
+                    ("node_modules/@11ty/eleventy/package.json", &package),
+                    (page, &source),
+                ]);
+                let o = build(t.path());
+                let case = format!("{version} {page} {permalink}: {}", text(&o));
+                assert!(!o.status.success(), "{case}");
+                assert!(
+                    text(&o).contains("the custom template engine's permalink rendered undefined"),
+                    "{case}"
+                );
+                assert!(!t.path().join("_site/a/index.html").exists(), "{case}");
+            }
+        }
+    }
+}
+
+/// 11ty's `ignores` starts with two entries (one on 1.x), and so does its `watchIgnores` from
+/// 2.0 on. Read by the config and by an `addExtension` function.
+#[test]
+fn ignores_starts_with_11tys_default_entries() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  const atConfig = [...c.ignores];
+  const watched = [...c.watchIgnores];
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", { compile() { const o = JSON.stringify([atConfig, [...this.config.ignores], watched]); return () => o; } });
+  return { dir: { input: "src" } };
+};
+"#;
+    let two = r#"["**/node_modules/**",".git/**"]"#;
+    for (version, expected) in [
+        (
+            "1.0.2",
+            r#"[["node_modules/**"],["node_modules/**"],[]]"#.to_string(),
+        ),
+        ("2.0.1", format!("[{two},{two},{two}]")),
+        ("3.1.8", format!("[{two},{two},{two}]")),
+    ] {
+        let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let t = site(&[
+            ("eleventy.config.js", config),
+            ("node_modules/@11ty/eleventy/package.json", &package),
+            // What the version is found through.
+            ("node_modules/@11ty/eleventy/index.js", ""),
+            ("src/a.foo", "a\n"),
+        ]);
+        let o = build(t.path());
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+            expected,
+            "{version}"
+        );
+    }
+}
+
+/// A config that deletes the `node_modules` entry has 11ty read templates in `node_modules`
+/// folders, except where an ignore file covers them. The `.git/**` entry likewise.
+#[test]
+fn deleting_a_default_ignore_reads_what_it_ignored() {
+    if !has_node() {
+        return;
+    }
+    for (delete, node_modules, git) in [
+        ("", false, false),
+        (r#"c.ignores.delete("**/node_modules/**");"#, true, false),
+        (r#"c.ignores.delete(".git/**");"#, false, true),
+        ("c.ignores.clear();", true, true),
+        (
+            r#"c.ignores.delete("**/node_modules/**"); c.ignores.add("**/node_modules/**");"#,
+            false,
+            false,
+        ),
+    ] {
+        let config = format!("module.exports = (c) => {{ {delete} }};\n");
+        let t = site(&[
+            ("eleventy.config.js", &config),
+            (".gitignore", "node_modules\n"),
+            ("a.md", "a\n"),
+            ("sub/node_modules/b.md", "b\n"),
+            ("node_modules/pkg/c.md", "c\n"),
+            (".git/d.md", "d\n"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .env_remove("BRRRTY_NODE")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .output()
+            .expect("run brrrty");
+        assert!(o.status.success(), "{delete}: {}", text(&o));
+        let out = t.path().join("_site");
+        assert!(out.join("a/index.html").exists(), "{delete}");
+        assert_eq!(
+            out.join("sub/node_modules/b/index.html").exists(),
+            node_modules,
+            "{delete}: {}",
+            text(&o)
+        );
+        assert_eq!(
+            out.join(".git/d/index.html").exists(),
+            git,
+            "{delete}: {}",
+            text(&o)
+        );
+        // The root `.gitignore` still covers the root's own folder.
+        assert!(
+            !out.join("node_modules/pkg/c/index.html").exists(),
+            "{delete}"
+        );
+    }
+}
+
+/// brrrty#1163: a `templateEngineOverride` that names an `addExtension` format runs its
+/// `compile` on the page's text. Expected files are what 11ty 3.1.8 writes.
+const OVERRIDE_CUST: &str = r#"module.exports = (c) => {
+  c.addTemplateFormats(["cust"]);
+  c.addExtension("cust", { compile: (s, inputPath) => async (data) => `CUSTOM ${inputPath} ${data.title} ${data.page.templateSyntax} ${s}` });
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_template_engine_override_may_name_a_custom_extension() {
+    if !has_node() {
+        return;
+    }
+    let page = |engines: &str| {
+        format!(
+            "---\nlayout: base.njk\ntitle: C\ntemplateEngineOverride: {engines}\n---\n*{{{{ title }}}}*\n"
+        )
+    };
+    let names = ["md", "cust", "html", "njk", "liquid"];
+    let mut files = vec![
+        ("eleventy.config.js".to_string(), OVERRIDE_CUST.to_string()),
+        (
+            "src/_includes/base.njk".to_string(),
+            "[{{ content | safe }}] {{ page.templateSyntax }} {{ page.outputFileExtension }}\n"
+                .to_string(),
+        ),
+        ("src/up.md".to_string(), page("\"CUST, html\"")),
+    ];
+    for ext in names {
+        files.push((format!("src/one-{ext}.{ext}"), page("cust")));
+        files.push((format!("src/two-{ext}.{ext}"), page("\"cust,md\"")));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&files);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let read =
+        |name: &str| fs::read_to_string(t.path().join(format!("_site/{name}/index.html"))).unwrap();
+    for ext in names {
+        assert_eq!(
+            read(&format!("one-{ext}")),
+            format!("[CUSTOM ./src/one-{ext}.{ext} C cust *{{{{ title }}}}*\n] cust html\n")
+        );
+        assert_eq!(
+            read(&format!("two-{ext}")),
+            format!(
+                "[<p>CUSTOM ./src/two-{ext}.{ext} C cust,md <em>{{{{ title }}}}</em></p>\n] cust,md html\n"
+            )
+        );
+    }
+    assert_eq!(
+        read("up"),
+        "[CUSTOM ./src/up.md C cust *{{ title }}*\n] cust html\n"
+    );
+}
+
+/// brrrty#1163: what Brrrty doesn't follow of such an override is refused by a message that
+/// says the extension is known.
+#[test]
+fn an_override_naming_a_custom_extension_says_what_it_does_not_follow() {
+    if !has_node() {
+        return;
+    }
+    let page = |more: &str| format!("---\ntemplateEngineOverride: cust\n{more}---\nx\n");
+    let (link, computed, plain) = (
+        page("permalink: \"/x-{{ title }}.html\"\n"),
+        page("eleventyComputed:\n  a: \"{{ 1 }}\"\n"),
+        "x\n",
+    );
+    let t = site(&[
+        ("eleventy.config.js", OVERRIDE_CUST),
+        ("src/link.md", &link),
+        ("src/computed.md", &computed),
+        ("src/dir/dir.json", r#"{"templateEngineOverride":"cust"}"#),
+        ("src/dir/data.md", plain),
+    ]);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(!out.contains("unknown template language"), "{out}");
+    for why in [
+        "has a `permalink` string",
+        "has a computed string (`eleventyComputed",
+        "not in the page's own front matter",
+    ] {
+        assert!(out.contains(why), "{why}: {out}");
+    }
+}
+
+/// Builds `src/d/a.<ext>` with `templateEngineOverride: <engines>` and the directory data
+/// `computed` as its `eleventyComputed`. The extension's `compile` upper-cases what it is given.
+fn build_overridden(
+    ext: &str,
+    engines: &str,
+    front: &str,
+    computed: &str,
+) -> (tempfile::TempDir, Output) {
+    let page = format!(
+        "---\nlayout: base.njk\ntitle: T\ntemplateEngineOverride: \"{engines}\"\n{front}---\nx\n"
+    );
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = (c) => {
+  c.addTemplateFormats(["cust"]);
+  c.addExtension("cust", { compile: (s) => async () => s.toUpperCase() });
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/base.njk",
+            "{{ content | safe }}{{ title }} {{ page.url }}\n",
+        ),
+        (&format!("src/d/a.{ext}"), &page),
+        (
+            "src/d/d.11tydata.js",
+            &format!("module.exports = {{ eleventyComputed: {{ {computed} }} }};\n"),
+        ),
+    ]);
+    let o = build(t.path());
+    (t, o)
+}
+
+/// brrrty#1163: on a Markdown or HTML page 11ty runs the string a computed `permalink` function
+/// returns through the override's `compile` for `page.url` (`/CP/A.HTML` here), and writes the page
+/// at the string itself. Brrrty refuses that.
+#[test]
+fn a_computed_permalink_an_override_s_extension_compiles_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let link = r#"permalink: (data) => "/cp/" + data.page.fileSlug + ".html""#;
+    let map = r#"permalink: (data) => ({ build: "/cp/" + data.page.fileSlug + ".html" })"#;
+    let paged = "items: [x]\npagination:\n  data: items\n  size: 1\n";
+    for ext in ["md", "html"] {
+        for (front, computed) in [("", link), ("", map), (paged, link)] {
+            let (t, o) = build_overridden(ext, "cust", front, computed);
+            let case = format!("{ext} {front} {computed}: {}", text(&o));
+            assert!(!o.status.success(), "{case}");
+            assert!(
+                text(&o).contains(
+                    "`templateEngineOverride` names the `.cust` extension, but the page has a computed `permalink` that gives a string"
+                ),
+                "{case}"
+            );
+            assert!(!t.path().join("_site/cp/a.html").exists(), "{case}");
+        }
+    }
+}
+
+/// brrrty#1163: 11ty uses a computed `permalink` as written on the other formats and with
+/// `cust,md`, and compiles nothing when it gives no string.
+#[test]
+fn a_computed_permalink_an_override_s_extension_does_not_compile_still_builds() {
+    if !has_node() {
+        return;
+    }
+    let link = r#"permalink: (data) => "/cp/" + data.page.fileSlug + ".html""#;
+    for ext in ["md", "html", "njk", "liquid", "cust"] {
+        for (engines, content) in [("cust", "X\n"), ("cust,md", "<p>X</p>\n")] {
+            if engines == "cust" && ["md", "html"].contains(&ext) {
+                continue;
+            }
+            let (t, o) = build_overridden(ext, engines, "", link);
+            assert!(o.status.success(), "{ext} {engines}: {}", text(&o));
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site/cp/a.html")).unwrap(),
+                format!("{content}T /cp/a.html\n"),
+                "{ext} {engines}"
+            );
+        }
+    }
+    for ext in ["md", "html"] {
+        for (computed, title) in [
+            ("permalink: (data) => undefined", "T"),
+            (r#"permalink: (data) => """#, "T"),
+            (r#"title: (data) => "N " + data.page.fileSlug"#, "N a"),
+        ] {
+            let (t, o) = build_overridden(ext, "cust", "", computed);
+            assert!(o.status.success(), "{ext} {computed}: {}", text(&o));
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site/d/a/index.html")).unwrap(),
+                format!("X\n{title} /d/a/\n"),
+                "{ext} {computed}"
+            );
+        }
+        let (t, o) = build_overridden(ext, "cust", "dynamicPermalink: false\n", link);
+        assert!(o.status.success(), "{ext} dynamicPermalink: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/cp/a.html")).unwrap(),
+            "X\nT /cp/a.html\n",
+            "{ext} dynamicPermalink"
+        );
+        let (t, o) = build_overridden(ext, "cust", "", "permalink: (data) => false");
+        assert!(o.status.success(), "{ext} false: {}", text(&o));
+        assert!(!t.path().join("_site/d").exists(), "{ext} false");
+    }
+}

@@ -272,6 +272,9 @@ pub struct ConfigOptions {
     pub passthrough: Vec<PassthroughEntry>,
     /// `ignores.add` globs, relative to the root as 11ty reads them.
     pub ignores: Vec<String>,
+    /// The JS config deleted 11ty's `node_modules` entry from `ignores`, so templates in those
+    /// folders are read unless something else ignores them.
+    pub walk_node_modules: bool,
     /// `setUseGitIgnore`, when the config calls it: whether `.gitignore` ignores files.
     pub use_gitignore: Option<bool>,
     /// `addGlobalData` values by name as given: `a.b` sets `b` inside `a`.
@@ -443,9 +446,8 @@ pub struct CustomExtension {
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,
-    /// `compileOptions.permalink` is a function: 11ty calls it with each permalink, and Node
-    /// renders the permalink the way it says.
-    pub permalink_fn: bool,
+    /// What 11ty does with the `permalink` strings of the extension's pages.
+    pub permalink: CustomPermalink,
     /// `useLayouts` is not `false`: the page is wrapped in its layouts. 11ty skips them for
     /// an extension that sets `useLayouts: false`.
     pub use_layouts: bool,
@@ -463,6 +465,19 @@ pub struct CustomExtension {
 }
 
 impl CustomExtension {}
+
+/// What 11ty does with a `permalink` string of a custom extension's page, by the extension's
+/// `compileOptions.permalink` and the site's 11ty version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomPermalink {
+    /// `compileOptions.permalink` is a function: 11ty calls it with each permalink, and Node
+    /// renders the permalink the way it says.
+    Function,
+    /// There is none, before 11ty 3.0.0-alpha.13: the extension's `compile` renders it.
+    Compile,
+    /// Nothing of the extension's touches it.
+    AsWritten,
+}
 
 /// The extensions 11ty's own engines have, the first entries of its extension table.
 const BUILT_IN_EXTENSIONS: [&str; 7] = [

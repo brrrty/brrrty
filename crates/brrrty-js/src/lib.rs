@@ -274,6 +274,18 @@ impl EleventyVersion {
         self.major() < 3 || alpha.is_some_and(|n| n <= 10)
     }
 
+    /// Whether a custom extension's `compile` renders its pages' `permalink` strings when it has
+    /// no `compileOptions.permalink`: before 3.0.0-alpha.13 (read in `src/Engines/Custom.js`;
+    /// probed on 1.0.2, 2.0.0, 2.0.1 and 3.0.0).
+    pub fn compiles_custom_permalinks(&self) -> bool {
+        let alpha = self
+            .raw
+            .strip_prefix("3.0.0-alpha.")
+            .and_then(|n| n.split('.').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() < 3 || alpha.is_some_and(|n| n <= 12)
+    }
+
     /// Whether 11ty refuses a page written to a path without an extension: from 3.0.0-beta.2
     /// (read in the published `src/TemplateMap.js` of each version).
     pub fn refuses_missing_extensions(&self) -> bool {

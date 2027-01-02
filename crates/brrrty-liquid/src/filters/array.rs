@@ -53,7 +53,6 @@ fn eval_on(r: &mut Renderer<'_>, path: Option<&Expr>, item: &Value) -> R<Val> {
         template: r.template.clone(),
         loader: r.loader,
         ctx: Context::new(item),
-        partials: Default::default(),
         load: 0,
         loads: 0,
         stack: Vec::new(),

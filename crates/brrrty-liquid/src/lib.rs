@@ -22,7 +22,7 @@ pub use ast::Template;
 pub use context::json as json_stringify;
 pub use engine::{
     ArgsFilterFn, Counter, Engine, EngineOptions, FilterCtx, FilterFn, LoadError, Loader,
-    RawBlockFn, RawShortcodeFn, Rendered, ShortcodeFn, TagError, Tz,
+    RawBlockFn, RawShortcodeFn, Rendered, ShortcodeFn, TagAt, TagError, Tz,
 };
 pub use error::{ErrorKind, LiquidError};
 

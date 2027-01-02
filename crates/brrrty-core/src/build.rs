@@ -33,13 +33,16 @@ use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::options::{CustomExtension, custom_entry};
+use crate::options::{CustomExtension, CustomPermalink, custom_entry};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::permalink::{
+    ExtensionCheck, LateExtensions, Located, Locator, Permalink, PermalinkCompiler, moved_to,
+    override_unsupported,
+};
 use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
@@ -47,7 +50,7 @@ use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
 use crate::render::{
     DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
-    names_js, override_engines,
+    names_js, override_engines, override_extension,
 };
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::scan::ITEM;
@@ -408,9 +411,9 @@ struct Templ {
     order: OrderTemplate,
     /// The layouts its data names, by the names they are named with.
     order_layouts: Vec<(String, OrderLayout)>,
-    /// The JavaScript data files that apply to it, as 11ty finds them
-    /// (relative to the input folder).
-    js_data: Vec<PathBuf>,
+    /// The data files that apply to it and can change when 11ty adds it: the JavaScript ones,
+    /// and those of an added format whose parser waits (relative to the input folder).
+    order_data: Vec<PathBuf>,
     /// A JavaScript data file that didn't run applies to it.
     js_data_unrun: bool,
     pages: Pages,
@@ -457,12 +460,12 @@ impl OrderUnknown {
     fn of(templates: &[Templ], data: &DirDataIndex) -> OrderUnknown {
         // A file that waits as it loads holds all its templates up together: that moves none of them
         // where it covers every template.
-        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.js_data).collect();
+        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.order_data).collect();
         waiting.retain(|f| data.waits(f) != DataWait::None);
         waiting.sort();
         waiting.dedup();
         let moves = |f: &&PathBuf| {
-            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.js_data.contains(f))
+            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.order_data.contains(f))
         };
         let waiting = waiting.into_iter().find(moves).map(|f| slash_path(f));
         let clash = js_data_clash(templates);
@@ -477,7 +480,7 @@ impl OrderUnknown {
             }
             if let Some(file) = &waiting {
                 return Some(format!(
-                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a JavaScript data file that waits for something ({file}, as it loads or in its function) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
+                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a data file that waits for something ({file}, as it loads, in its function or in its `addDataExtension` parser) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
                 ));
             }
             clash.as_ref().map(|(a, b)| format!(
@@ -500,8 +503,8 @@ impl OrderUnknown {
 fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
     let mut sets: Vec<&Vec<PathBuf>> = Vec::new();
     for t in templates {
-        if !t.js_data.is_empty() && !sets.contains(&&t.js_data) {
-            sets.push(&t.js_data);
+        if !t.order_data.is_empty() && !sets.contains(&&t.order_data) {
+            sets.push(&t.order_data);
         }
     }
     let shown = |p: &PathBuf| slash_path(p);
@@ -527,18 +530,18 @@ fn load_site(
     input_dir: String,
     timing: &'static Timing,
 ) -> Site {
-    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.order_data).collect();
     files.sort();
     files.dedup();
     let set = |(i, t): (usize, &Templ)| {
         let alone = |f: &PathBuf| data.waits(f) == DataWait::Call;
-        if t.order.unplaced.is_some() || t.js_data.iter().any(alone) {
+        if t.order.unplaced.is_some() || t.order_data.iter().any(alone) {
             SetOf::Alone(i)
-        } else if t.js_data.is_empty() {
+        } else if t.order_data.is_empty() {
             SetOf::NoFiles
         } else {
             files
-                .binary_search(&&t.js_data)
+                .binary_search(&&t.order_data)
                 .map_or(SetOf::Alone(i), SetOf::Files)
         }
     };
@@ -575,7 +578,7 @@ struct Deferred {
     permalink_line: Option<usize>,
     output_ext: Option<String>,
     custom: Option<String>,
-    pre: Option<(String, PathBuf)>,
+    compiler: Option<PermalinkCompiler>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -674,6 +677,9 @@ struct JsTemplate {
 enum Pre {
     Markdown,
     Html,
+    /// A page of a built-in format whose front matter `templateEngineOverride` names the
+    /// extension.
+    Override,
 }
 
 /// The filters 11ty's plugins add for every template language: the RSS
@@ -1023,9 +1029,12 @@ fn load_js_templates(
     let mut names = names;
     for rel in templates {
         let shown = input_rel.join(rel);
-        // A Markdown page under a custom `markdownTemplateEngine`: its body is the
-        // extension's source.
-        if let Some((ext, kind)) = pre_extension(config, rel) {
+        // A page whose body is an extension's source: its override names one, or it is a
+        // Markdown or HTML page under a custom `markdownTemplateEngine`.
+        let overridden = front_override(config, layouts.front_js(), &input.join(rel), rel)
+            .filter(|_| !virtuals.contains_key(rel))
+            .map(|ext| (ext, Pre::Override));
+        if let Some((ext, kind)) = overridden.or_else(|| pre_extension(config, rel)) {
             let r = match load_custom_page(
                 js,
                 layouts.front_js(),
@@ -1240,6 +1249,32 @@ fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
     let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, file).ok()?;
     layout_name(&front)
+}
+
+/// The custom extension that the front matter `templateEngineOverride` of the page at `rel`
+/// (the file `full`) names, when it is a page of a built-in format: it loads in Node before
+/// the data cascade runs.
+fn front_override<'a>(
+    config: &'a crate::options::ConfigOptions,
+    front_js: &FrontJs,
+    full: &Path,
+    rel: &Path,
+) -> Option<&'a str> {
+    if config.custom_extensions.is_empty()
+        || config.custom_extension(rel).is_some()
+        || is_js_template(rel)
+    {
+        return None;
+    }
+    let text = fs::read_to_string(full).ok()?;
+    if !text.contains("templateEngineOverride") {
+        return None;
+    }
+    let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, full).ok()?;
+    let over = front.get("templateEngineOverride")?;
+    let (i, _) = override_extension(over, &config.custom_extensions)?;
+    let c = &config.custom_extensions[i];
+    c.reads_text.then_some(c.name.as_str())
 }
 
 /// The custom extension that renders the Markdown or HTML page at `rel` first, when
@@ -1874,6 +1909,17 @@ fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBu
     ))
 }
 
+/// The custom extension and file of the page at `rel` when 11ty renders its permalink strings
+/// through that extension's own `compile`.
+fn compiled_permalink_extension(shared: &Shared<'_>, rel: &Path) -> Option<PermalinkCompiler> {
+    let c = custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Compile)?;
+    let full = shared.input.join(rel);
+    Some(PermalinkCompiler::Own {
+        ext: c.name.clone(),
+        file: full.canonicalize().unwrap_or(full),
+    })
+}
+
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
 /// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
 fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
@@ -1883,7 +1929,7 @@ fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
 /// The file of the template at `rel` when its custom extension's `compileOptions.permalink` is a
 /// function: its permalinks render in Node.
 fn permalink_hook(shared: &Shared<'_>, rel: &Path) -> Option<PathBuf> {
-    custom_of(shared, rel).filter(|c| c.permalink_fn)?;
+    custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Function)?;
     let full = shared.input.join(rel);
     Some(full.canonicalize().unwrap_or(full))
 }
@@ -2188,13 +2234,49 @@ fn load_page_inner(
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let over = data.get("templateEngineOverride");
+    let mut over = data.get("templateEngineOverride");
+    // An override that names an `addExtension` format: its engines, unless it names the
+    // page's own, which changes nothing.
+    let mut by_extension = None;
+    let mut override_permalink = None;
+    if let Some(o) = over
+        && let Some((i, markdown)) = override_extension(o, shared.custom_extensions)
+    {
+        by_extension = extension_override(
+            shared,
+            &shared.custom_extensions[i],
+            markdown,
+            &data,
+            rel,
+            js.map(|t| t.id),
+            pre,
+            virt.is_some(),
+        )
+        .map_err(|p| {
+            at(
+                p.with_path(&shown),
+                key_line(&text, "templateEngineOverride"),
+            )
+        })?;
+        if by_extension.is_none() {
+            over = None;
+        }
+        // With `md` too, and on the other formats, 11ty uses a computed permalink as written.
+        if matches!(by_extension, Some((Engines::HtmlJs(_), _)))
+            && custom_of(shared, rel).is_none()
+            && matches!(ext.as_str(), "md" | "html")
+        {
+            override_permalink = Some(PermalinkCompiler::Override {
+                ext: shared.custom_extensions[i].name.clone(),
+            });
+        }
+    }
     let js_import = over.is_some_and(names_js);
     let loaded_in_node = js.is_some();
     // With an override 11ty renders a custom extension's file as the text it is, with the
     // override's engine: the extension's `compile` never runs.
     let custom = js.and_then(|_| custom_of(shared, rel));
-    let custom_text = match (custom, over) {
+    let custom_text = match (custom, over.filter(|_| by_extension.is_none())) {
         (Some(c), Some(over)) => {
             check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
             Some(
@@ -2215,6 +2297,8 @@ fn load_page_inner(
         None => (text.as_str(), body, source_body_line),
     };
     let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
+    // With an override, its engine renders the permalink, not the extension's `compile`.
+    let compiled_permalink = compiled_permalink_extension(shared, rel).filter(|_| over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
@@ -2225,55 +2309,61 @@ fn load_page_inner(
     let custom_syntax = || custom.map(|c| c.name.clone());
     let own_name = || custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone());
     let mut js_text = None;
-    let (mut engines, syntax, js_data_engine) = match (js, over) {
-        (Some(t), Some(over)) => {
-            let o = js_override(t.id, t.own_text, over, shared.template_engines)
-                .map_err(over_problem)?;
-            js_text = o.text;
-            (o.engines, o.syntax, Some(o.data_engine))
-        }
-        (Some(t), None) => (
-            Engines::Js(t.id),
-            custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
-            Some(DataEngine::raw()),
-        ),
-        // `templateEngineOverride` picks 11ty's own engines, not the custom one.
-        (None, over) => match (pre, over) {
-            (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
-            (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
-            (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
-            // An override renders the whole text. Computed strings come first, so which
-            // engine they get depends on what 11ty rendered before them.
-            (_, Some(over)) if as_written => {
-                let mut computed = Vec::new();
-                if let Some(v) = data.get("eleventyComputed") {
-                    template_strings("eleventyComputed", v, None, &mut computed);
+    let (mut engines, syntax, js_data_engine) = if let Some((engines, syntax)) = by_extension {
+        (engines, syntax, Some(DataEngine::raw()))
+    } else {
+        match (js, over) {
+            (Some(t), Some(over)) => {
+                let o = js_override(t.id, t.own_text, over, shared.template_engines)
+                    .map_err(over_problem)?;
+                js_text = o.text;
+                (o.engines, o.syntax, Some(o.data_engine))
+            }
+            (Some(t), None) => (
+                Engines::Js(t.id),
+                custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
+                Some(DataEngine::raw()),
+            ),
+            // `templateEngineOverride` picks 11ty's own engines, not the custom one.
+            (None, over) => match (pre, over) {
+                (Some((id, Pre::Markdown)), None) => {
+                    (Engines::MarkdownJs(id), "md".to_string(), None)
                 }
-                if let Some((key, _, _)) = computed.first() {
-                    return Err(Problem::error(
+                (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+                (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
+                // An override renders the whole text. Computed strings come first, so which
+                // engine they get depends on what 11ty rendered before them.
+                (_, Some(over)) if as_written => {
+                    let mut computed = Vec::new();
+                    if let Some(v) = data.get("eleventyComputed") {
+                        template_strings("eleventyComputed", v, None, &mut computed);
+                    }
+                    if let Some((key, _, _)) = computed.first() {
+                        return Err(Problem::error(
                         codes::TEMPLATE_ENGINE_UNSUPPORTED,
                         format!("`templateEngineOverride` on a virtual template of an `11ty.js` alias with a computed string (`{key}`), which Brrrty doesn't follow yet"),
                     )
                     .with_path(&shown)
                     .with_help("Remove `templateEngineOverride` from this template's data."));
+                    }
+                    let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                    let data_engine = DataEngine::js_overridden(over, shared.template_engines)
+                        .map_err(over_problem)?;
+                    (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
                 }
-                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
-                let data_engine = DataEngine::js_overridden(over, shared.template_engines)
-                    .map_err(over_problem)?;
-                (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
-            }
-            (_, Some(over)) if custom.is_some() => {
-                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
-                let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
-                // 11ty uses the page's permalink as the extension says, or as written.
-                (engines, syntax, Some(DataEngine::raw()))
-            }
-            _ => {
-                let (engines, syntax) =
-                    engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
-                (engines, syntax, None)
-            }
-        },
+                (_, Some(over)) if custom.is_some() => {
+                    let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                    let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
+                    // 11ty uses the page's permalink as the extension says, or as written.
+                    (engines, syntax, Some(DataEngine::raw()))
+                }
+                _ => {
+                    let (engines, syntax) =
+                        engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
+                    (engines, syntax, None)
+                }
+            },
+        }
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
     // the order, and only the collections it is in are refused.
@@ -2579,7 +2669,11 @@ fn load_page_inner(
         custom: custom_of(shared, rel).map(|c| c.name.as_str()),
         added: shared.custom_extensions,
         hook: permalink_hook(shared, rel),
-        pre: pre_ext.clone(),
+        compiler: pre_ext
+            .clone()
+            .map(|(ext, file)| PermalinkCompiler::First { ext, file })
+            .or(compiled_permalink)
+            .or(override_permalink),
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
@@ -2610,7 +2704,11 @@ fn load_page_inner(
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
-    let js_data: Vec<PathBuf> = js_files().cloned().collect();
+    let order_data: Vec<PathBuf> = order_files
+        .iter()
+        .filter(|f| is_js(&f.to_string_lossy()) || shared.dir_data.waits(f) != DataWait::None)
+        .cloned()
+        .collect();
     // One that didn't run may set `tags` or `date`: the collections can't
     // be known at all.
     let js_data_unrun = js_files().any(|f| !shared.dir_data.ran(f));
@@ -2701,7 +2799,7 @@ fn load_page_inner(
             computed_tags,
             order: order_template.clone(),
             order_layouts: order_layouts.clone(),
-            js_data,
+            order_data,
             js_data_unrun,
             pages,
             date_problem: date_problem.clone(),
@@ -2785,7 +2883,7 @@ fn load_page_inner(
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
             custom: locator.custom.map(str::to_string),
-            pre: locator.pre.clone(),
+            compiler: locator.compiler.clone(),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -3304,7 +3402,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             added: shared.custom_extensions,
             hook: permalink_hook(shared, &self.rel),
-            pre: self.pre.clone(),
+            compiler: self.compiler.clone(),
             extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
@@ -3372,6 +3470,84 @@ fn with_render_data(data: &Data) -> Data {
     out
 }
 
+/// The engines and `page.templateSyntax` of a page whose `templateEngineOverride` names the
+/// `addExtension` format `c`, with `md` too when `markdown`: its `compile` makes the text, as
+/// 11ty's. `None` when that is the page's own extension and no `md`, so the override changes
+/// nothing. `own` is the page's template in Node, `pre` the source loaded for a built-in
+/// format.
+#[allow(clippy::too_many_arguments)]
+fn extension_override(
+    shared: &Shared<'_>,
+    c: &crate::options::CustomExtension,
+    markdown: bool,
+    data: &Data,
+    rel: &Path,
+    own: Option<brrrty_js::runtime::TemplateId>,
+    pre: Option<(brrrty_js::runtime::TemplateId, Pre)>,
+    is_virtual: bool,
+) -> Result<Option<(Engines, String)>, Problem> {
+    let refuse = |why: String| Err(override_unsupported(&c.name, &why));
+    if is_virtual {
+        return refuse("this is a virtual template".to_string());
+    }
+    if !c.reads_text {
+        return refuse("it is an alias of `11ty.js` or imports its files".to_string());
+    }
+    if !c.use_layouts && data.get("layout").is_some_and(Value::js_truthy) {
+        return refuse("it has `useLayouts: false` and the page has a layout".to_string());
+    }
+    if c.output != page_output_ext(shared, rel) {
+        return refuse("its `outputFileExtension` is not the page's".to_string());
+    }
+    let mut computed = Vec::new();
+    for key in ["eleventyComputed", "renderData"] {
+        if let Some(v) = data.get(key)
+            && (key == "eleventyComputed"
+                || renders_render_data(&shared.global, data.contains_key("pagination")))
+        {
+            template_strings(key, v, None, &mut computed);
+        }
+    }
+    if let Some((key, _, _)) = computed.first() {
+        return refuse(format!("the page has a computed string (`{key}`)"));
+    }
+    let own_extension = custom_of(shared, rel).map(|own| own.name.as_str());
+    if own_extension == Some(c.name.as_str()) && !markdown {
+        return Ok(None);
+    }
+    // 11ty renders a permalink with whichever engine the template has by then.
+    if matches!(
+        data.get("permalink"),
+        Some(Value::String(_) | Value::Array(_) | Value::Object(_))
+    ) {
+        return refuse("the page has a `permalink` string".to_string());
+    }
+    let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
+    if shared.preprocessors.is_some_and(|p| {
+        p.entries
+            .iter()
+            .any(|(_, exts)| exts.iter().any(|e| e == "*" || input_name.ends_with(e)))
+    }) {
+        return refuse("a preprocessor runs on the page".to_string());
+    }
+    let id = match (own_extension, own, pre) {
+        (Some(own_name), Some(id), _) if own_name == c.name => id,
+        (None, None, Some((id, Pre::Override))) => id,
+        (None, None, _) => {
+            return refuse("it is not in the page's own front matter".to_string());
+        }
+        _ => return refuse("the page has an engine of its own".to_string()),
+    };
+    Ok(Some(if markdown {
+        (
+            Engines::MarkdownJs(id),
+            format!("{},md", c.name.to_lowercase()),
+        )
+    } else {
+        (Engines::HtmlJs(id), c.name.to_lowercase())
+    }))
+}
+
 /// What Brrrty can't follow of a `templateEngineOverride` on a file of the custom extension `c`.
 ///
 /// 11ty swaps the page's engine for the override's the first time it compiles one of its strings,
@@ -3412,7 +3588,9 @@ fn check_custom_override(
     if let Some((key, _, _)) = computed.first() {
         return refuse(format!("it has a computed string (`{key}`)"));
     }
-    if c.permalink_fn && DataEngine::new("", Some(over), shared.template_engines)?.is_custom() {
+    if c.permalink == CustomPermalink::Function
+        && DataEngine::new("", Some(over), shared.template_engines)?.is_custom()
+    {
         return refuse(
             "the extension has a `compileOptions.permalink` function, and `markdownTemplateEngine` is a custom engine".to_string(),
         );
@@ -4337,6 +4515,43 @@ fn may_show(path: &[String], key: &str, plain: &PlainReads<'_>) -> bool {
     collection || leads(path) || in_data(path)
 }
 
+/// The warning on a `{% highlight %}` at `line` of `template` whose code plugin 2.0's Liquid
+/// tag leaves out, as it does in 11ty.
+fn dropped_code_warning(
+    langs: &Langs<'_>,
+    prepared: &[Prepared],
+    template: &str,
+    line: usize,
+) -> Problem {
+    let name = Path::new(template);
+    // A page's and a layout's lines count from their body.
+    let (path, offset) = prepared
+        .iter()
+        .find_map(|p| {
+            if p.source.shown == name {
+                return Some((p.source.shown.clone(), p.source.body_line));
+            }
+            let l = p.layouts().iter().find(|l| l.shown == name)?;
+            Some((l.shown.clone(), l.body_line))
+        })
+        .unwrap_or_else(|| {
+            let shown = name
+                .is_absolute()
+                .then(|| langs.liquid_loader.shown(name))
+                .flatten();
+            (shown.unwrap_or_else(|| name.to_path_buf()), 0)
+        });
+    Problem::warning(
+        codes::SYNTAX_HIGHLIGHT_EMPTY,
+        "`{% highlight %}` writes an empty block, so the code in it isn't on the page",
+    )
+    .with_path(path)
+    .at(line + offset, 1)
+    .with_help(
+        "11ty writes the same with this version of @11ty/eleventy-plugin-syntaxhighlight. Version 3.2.2 or later writes the code",
+    )
+}
+
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
     crate::trace::phase("build done");
@@ -5114,6 +5329,8 @@ fn build_once(
         all.extend(found.iter().cloned());
         p.with_mutations(&all)
     });
+    // The templates and lines of the `{% highlight %}` tags whose code was left out.
+    let dropped_code: Arc<Mutex<BTreeSet<(String, usize)>>> = Arc::default();
     // `{% highlight %}`, from the syntax highlighting plugin.
     // A paired `highlight` shortcode of the site's own replaces the plugin's tag, as the later
     // registration does in 11ty: it gets the evaluated language, and the fence it returns is
@@ -5128,10 +5345,14 @@ fn build_once(
         && !user_highlight
     {
         let plugin = Arc::new(plugin.clone());
+        let dropped_code = dropped_code.clone();
         engine.register_raw_block(
             "highlight",
-            Arc::new(move |args: &str, body: &str| {
+            Arc::new(move |at, args: &str, body: &str| {
                 use brrrty_liquid::{ErrorKind, TagError};
+                if plugin.liquid_tag_drops(body) {
+                    lock(&dropped_code).insert((at.template.to_string(), at.line));
+                }
                 plugin.liquid_tag(args, body).map_err(|e| {
                     let (code, message, help) = e.parts("this `{% highlight %}`");
                     TagError {
@@ -5787,7 +6008,11 @@ fn build_once(
                 discovery
                     .templates
                     .iter()
-                    .filter(|t| pre_extension(&opts.config, t).is_some())
+                    .filter(|t| {
+                        pre_extension(&opts.config, t).is_some()
+                            || front_override(&opts.config, layouts.front_js(), &input.join(t), t)
+                                .is_some()
+                    })
                     .cloned(),
             )
             .chain(virtual_pages.cloned())
@@ -8132,6 +8357,10 @@ fn build_once(
         }
         _ => None,
     });
+    let _keeping = js_calls
+        .as_ref()
+        .filter(|_| !mode.dry_run && !mode.survey && !report.has_errors())
+        .and_then(|c| c.keep_calls());
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.
@@ -8717,8 +8946,24 @@ fn build_once(
             pointed.extend(other);
         }
     }
+    // Nor does an error 11ty has too need a reader: it stops its build. What only Brrrty can't
+    // render changes no page here, and stays unsaid.
+    for (j, p) in prepared.iter().enumerate() {
+        if !writes(p)
+            && contents.renders(j)
+            && let Err((problem, _)) = contents.content(j)
+            && crate::data::site_code_threw(&problem)
+        {
+            report_problem(&mut report, problem);
+        }
+    }
     for p in unwritten_refusals {
         report_problem(&mut report, p);
+    }
+    for (template, line) in lock(&dropped_code).iter() {
+        report
+            .problems
+            .push(dropped_code_warning(&langs, &prepared, template, *line));
     }
     if strict && has_error(&report) {
         return finish(report, strict, start);
@@ -9255,7 +9500,7 @@ fn unplace_js_layouts(
         let timing = Timing::on_node(eleventy_major, node_major);
         // A JavaScript data file may wait for something outside too, and so may the layout: which
         // is done first isn't known.
-        let clash = templates.iter().any(|t| !t.js_data.is_empty())
+        let clash = templates.iter().any(|t| !t.order_data.is_empty())
             && layouts.values().any(|l| l.load == LoadTime::Outside);
         if !clash
             && crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing)

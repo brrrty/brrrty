@@ -42,8 +42,8 @@
 //!   undefined, special numbers, dates and functions as `encode.mjs` has
 //!   them.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -246,8 +246,9 @@ pub(crate) struct Table {
     /// The values the data files gave that the worker can make again by itself, with the key of
     /// the text it has of each (see [`Writer::own`]).
     pub own: ByAddress<u32>,
-    /// A function read the content of an item: from now on, a request that
-    /// refers to items sends the content the pages rendered so far have.
+    /// A function read the content of an item, or every page's content has
+    /// rendered: from now on, a request that refers to items sends the content
+    /// the pages rendered so far have.
     pub wants_content: bool,
 }
 
@@ -688,8 +689,21 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 /// Whether what the writer writes for `v` follows from what [`same`] compares, and from nothing
 /// else: no key that is written in a way of its own, and no list or object that something is
 /// `noted` of. `parts` gets its lists and objects, with their addresses, in the order the writer
-/// gives them their ids.
-fn plain<'v>(v: &'v Value, noted: &ByObject, parts: &mut Vec<(usize, &'v Value)>) -> bool {
+/// gives them their ids. With `met`, one in several places is there once: the writer refers to it
+/// in the others.
+fn plain<'v>(
+    v: &'v Value,
+    noted: &ByObject,
+    parts: &mut Vec<(usize, &'v Value)>,
+    met: &mut Option<HashSet<usize>>,
+) -> bool {
+    // What nothing else holds can't be in a second place.
+    if let Some(met) = met
+        && shared(v)
+        && ptr_of(v).is_some_and(|p| !met.insert(p))
+    {
+        return true;
+    }
     match v {
         Value::Undefined
         | Value::Null
@@ -700,14 +714,15 @@ fn plain<'v>(v: &'v Value, noted: &ByObject, parts: &mut Vec<(usize, &'v Value)>
         Value::Array(a) => {
             let p = Arc::as_ptr(a) as usize;
             parts.push((p, v));
-            !noted.has(p) && a.iter().all(|x| plain(x, noted, parts))
+            !noted.has(p) && a.iter().all(|x| plain(x, noted, parts, met))
         }
         Value::Object(o) => {
             let p = Arc::as_ptr(o) as usize;
             parts.push((p, v));
             !noted.has(p)
-                && o.iter()
-                    .all(|(k, x)| !k.starts_with('$') && !is_trap(k, x) && plain(x, noted, parts))
+                && o.iter().all(|(k, x)| {
+                    !k.starts_with('$') && !is_trap(k, x) && plain(x, noted, parts, met)
+                })
         }
         Value::Map(_)
         | Value::Url(_)
@@ -861,7 +876,7 @@ impl Writer<'_> {
             last.of = of;
             let last = last.clone();
             let mut parts = Vec::with_capacity(last.ids);
-            if plain(x, &ByObject::read(), &mut parts)
+            if plain(x, &ByObject::read(), &mut parts, &mut None)
                 && parts.len() == last.ids
                 && self.number(&parts)
             {
@@ -911,7 +926,7 @@ impl Writer<'_> {
             }
         };
         let (mut parts, written) = (Vec::new(), self.table.flags.len() - ids);
-        if plain(x, &ByObject::read(), &mut parts) && parts.len() == written {
+        if plain(x, &ByObject::read(), &mut parts, &mut None) && parts.len() == written {
             let last = Held {
                 value: x.clone(),
                 #[cfg(debug_assertions)]
@@ -1005,7 +1020,9 @@ impl Writer<'_> {
     fn own(&mut self, v: &Value, p: usize) -> Option<u32> {
         let key = *self.table.own.get(address(v)?)?;
         let mut parts = Vec::new();
-        if brrrty_js::traps::is_everybodys(p) || !plain(v, &ByObject::read(), &mut parts) {
+        if brrrty_js::traps::is_everybodys(p)
+            || !plain(v, &ByObject::read(), &mut parts, &mut Some(HashSet::new()))
+        {
             return None;
         }
         let id = self.table.flags.len() as u32;
