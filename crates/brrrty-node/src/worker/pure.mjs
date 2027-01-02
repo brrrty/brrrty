@@ -954,6 +954,12 @@ const dateSafe = new WeakSet();
 // proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
 const readsOnly = new WeakSet();
 
+// Of each function of `pureCache` that is proven and keeps no files: it and its helpers, each with what the names around it hold (`holds` of `helpersAround`).
+const provenParts = new WeakMap();
+
+// What the Luxon that the proven functions use goes by (`luxonText` of outer.mjs, which main.mjs puts here).
+let luxonPrint = () => null;
+
 // The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
 const mayReadClock = new WeakSet();
 
@@ -1001,6 +1007,7 @@ function isPureFunction(fn, prove = false) {
       const group = {};
       // The function, then the helpers it calls, and theirs.
       const all = new Set([fn]);
+      const parts = [];
       const keeps = [];
       known = true;
       for (const one of all) {
@@ -1038,6 +1045,7 @@ function isPureFunction(fn, prove = false) {
           group.usesLuxon = true;
         }
         for (const helper of helpers) all.add(helper);
+        parts.push([one, helpers.holds ?? []]);
       }
       if (known && prove) provenLate.add(fn);
       if (known && group.usesLuxon) {
@@ -1051,6 +1059,7 @@ function isPureFunction(fn, prove = false) {
         pureCache.set(fn, known);
         return known;
       }
+      if (known) provenParts.set(fn, parts);
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
@@ -1060,6 +1069,86 @@ function isPureFunction(fn, prove = false) {
     pureCache.set(fn, known);
   }
   return known;
+}
+
+// The global names a proof takes to be JavaScript's own.
+const BUILT_IN_NAMES = [...PURE_GLOBALS.keys(), "Date", "Intl"];
+
+// The built-in objects a proven function can reach: what those names hold, the classes in `Intl`, what
+// walks a list, a text, a `Set`, a `Map` and the matches of a regex, and the prototypes of them all.
+function builtInObjects() {
+  const isObject = (v) => v !== null && (typeof v === "object" || typeof v === "function");
+  const roots = [
+    ...BUILT_IN_NAMES.map((name) => globalThis[name]),
+    ...Reflect.ownKeys(Intl).map((key) => Intl[key]),
+    ...[[], "", new Set(), new Map()].map((v) => v[Symbol.iterator]()),
+    "".matchAll(/a/g),
+    ...BUILT_IN_PROTOTYPES,
+    ...DATE_PROTOTYPES,
+  ];
+  const all = new Set(roots.filter(isObject));
+  for (const one of all) for (const next of [one.prototype, Object.getPrototypeOf(one)]) if (isObject(next)) all.add(next);
+  return [...all];
+}
+
+// What each of those names and of the objects `all` holds.
+function builtInsNow(all) {
+  const now = [];
+  const note = (of, key) => {
+    const d = Object.getOwnPropertyDescriptor(of, key);
+    now.push(key, d?.value, d?.get, d?.set);
+  };
+  for (const name of BUILT_IN_NAMES) note(globalThis, name);
+  for (const one of all) {
+    now.push(one, Object.getPrototypeOf(one));
+    for (const key of Reflect.ownKeys(one)) note(one, key);
+  }
+  return now;
+}
+
+// Those objects and what they held before any of the site's code ran, Brrrty's own stand-ins among them:
+// main.mjs calls `noteBuiltIns` once those are in place.
+let builtInsAtStart = null;
+function noteBuiltIns() {
+  const all = builtInObjects();
+  builtInsAtStart = { all, held: builtInsNow(all) };
+}
+
+// Code that runs before Brrrty's own, and so before `noteBuiltIns`, may have changed them already.
+const PRELOADS = /(?:^|[\s"])(?:-r|--(?:require|import|loader|experimental-loader))(?![\w-])/;
+const mayPreload = () => PRELOADS.test([...process.execArgv, process.env.NODE_OPTIONS ?? ""].join(" "));
+
+// Whether the site may have changed one of them: also where it put another of JavaScript's own in its
+// place, which the proof takes for what it was.
+function builtInsChanged() {
+  if (builtInsAtStart === null || mayPreload()) return true;
+  const { all, held } = builtInsAtStart;
+  const now = builtInsNow(all);
+  return held.length !== now.length || now.some((v, i) => !Object.is(v, held[i]));
+}
+
+// All that what a proven function gives follows from besides its arguments, as a text: two builds in which
+// it is the same get the same answers, so Brrrty may keep them from one to the next. Null for one that
+// isn't proven, or where something else may count. With `dated`, the answers are for a `Date` it is given.
+function printOf(fn, dated) {
+  if (isPureFunction(fn) !== true || keepsFiles(fn) || !provenParts.has(fn) || builtInsChanged()) return null;
+  if (process.env.TZ !== startTimeZone) return null;
+  const parts = provenParts.get(fn);
+  const at = new Map(parts.map(([one], i) => [one, i]));
+  const print = [];
+  for (const [one, holds] of parts) {
+    const text = Function.prototype.toString.call(one);
+    const tokens = pureTokens(text);
+    if (tokens === null || hidesBuiltIn(one, new Set(tokens.filter((t) => t.t === "id" && t.v in globalThis).map((t) => t.v)))) return null;
+    print.push([text, holds.map(([name, held]) => [name, typeof held === "function" ? at.get(held) : held])]);
+  }
+  // (`mayReadClock`: it uses Luxon. What a call gives that did read the clock isn't kept.)
+  const luxon = mayReadClock.has(fn) ? luxonPrint() : "";
+  if (luxon === null) return null;
+  // (One that builds dates itself counts since its proof.)
+  if (dated) timeZoneCounts = true;
+  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return JSON.stringify([print, luxon, process.versions, process.arch, process.execArgv, process.env.NODE_OPTIONS, process.env.NODE_ICU_DATA, process.env.TZ, locale, timeZone]);
 }
 
 // `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.

@@ -338,17 +338,18 @@ const luxons = new Map();
 const LUXON_SETTINGS = ["now", "defaultZone", "defaultLocale", "defaultNumberingSystem", "defaultOutputCalendar", "defaultWeekSettings", "twoDigitCutoffYear", "throwOnInvalid"];
 const LUXON_FILE = /[\\/]node_modules[\\/]luxon[\\/]/;
 
-// What the module `DateTime` is from exports, if that is the site's Luxon.
+// What the module `DateTime` is from exports (`made`) and its `file`, if that is the site's Luxon.
 function luxonOf(DateTime) {
   const isIt = (made) => made !== null && typeof made === "object" && !utilTypes.isProxy(made) && made.DateTime === DateTime;
-  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return loaded.exports;
+  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return { made: loaded.exports, file };
   // One that was imported. (Node before 22.12 has no way to ask for it here.)
   const require = createRequire(path.join(root, "brrrty-resolve.js"));
   const main = require.resolve("luxon");
   const dir = main.slice(0, main.search(LUXON_FILE)) + LUXON_FILE.exec(main)[0];
   const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  const made = createRequire(main)(path.join(dir, exports["."].import));
-  return isIt(made) ? made : undefined;
+  const file = path.join(dir, exports["."].import);
+  const made = createRequire(main)(file);
+  return isIt(made) ? { made, file } : undefined;
 }
 
 // The members of the class `made`, or null when one isn't from the class's own text.
@@ -379,8 +380,9 @@ const sameSettings = ({ Settings, settings }) => LUXON_SETTINGS.every((key, i) =
 const namesSettings = () => [...scriptTexts.values(), ...[...scriptsRead.values()].map((s) => s?.text)].some((text) => typeof text === "string" && /\bSettings\b/.test(text) && text.includes("luxon"));
 
 function readLuxon(DateTime) {
-  const made = luxonOf(DateTime);
-  if (made === undefined) return null;
+  const found = luxonOf(DateTime);
+  if (found === undefined) return null;
+  const { made, file } = found;
   const { Settings } = made;
   // One that reads another clock.
   if (!/^\(\)\s*=>\s*Date\.now\(\)$/.test(Function.prototype.toString.call(Settings.now))) return null;
@@ -391,7 +393,7 @@ function readLuxon(DateTime) {
     if (own === null) return null;
     members.push(...own);
   }
-  const luxon = { Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
+  const luxon = { file, made, Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
   return sameSettings(luxon) ? luxon : null;
 }
 
@@ -465,6 +467,55 @@ function luxonChanged(all) {
   return null;
 }
 
+// All that can be reached from what the module `made` exports, as a hash: every member of every object,
+// the code of every function, and which of them are one and the same. `Settings` is for `luxonText`.
+function exportsHash(made, Settings) {
+  const isObject = (v) => v !== null && (typeof v === "object" || typeof v === "function");
+  const builtIn = new Map(builtInsAtStart.all.map((v, i) => [v, i]));
+  const ids = new Map();
+  const idOf = (v) => {
+    if (!isObject(v)) return primitiveText(v);
+    if (builtIn.has(v)) return `built-in ${builtIn.get(v)}`;
+    if (!ids.has(v)) ids.set(v, ids.size);
+    return ids.get(v);
+  };
+  idOf(made);
+  const hash = nodeCrypto.createHash("sha256");
+  for (const one of ids.keys()) {
+    if (utilTypes.isProxy(one)) return null;
+    const members = Reflect.ownKeys(one).map((key) => {
+      const d = Object.getOwnPropertyDescriptor(one, key);
+      // A class's own getters give its formats, which are in none of its members.
+      const gives = d.get !== undefined && typeof one === "function" && one !== Settings ? idOf(one[key]) : "";
+      return [String(key), idOf(d.value), idOf(d.get), idOf(d.set), gives];
+    });
+    hash.update(JSON.stringify([typeof one === "function" ? Function.prototype.toString.call(one) : "", idOf(Object.getPrototypeOf(one)), members]));
+  }
+  return hash.digest("hex");
+}
+
+// What each Luxon a proof relies on goes by, as a text: its code, what it holds and its settings. Null where that isn't
+// known, or has changed since the proof.
+function luxonText() {
+  if (luxonChanged(true) !== null) return null;
+  const all = [];
+  for (const luxon of luxons.values()) {
+    if (luxon === null) continue;
+    // Its builds are one file each. Its sources, which older ones import, are many.
+    if (!/[\\/]luxon[\\/]build[\\/]/.test(luxon.file)) return null;
+    const settings = luxon.settings.map((v) => {
+      if (typeof v === "function") return "function";
+      if (v === null || typeof v !== "object") return primitiveText(v);
+      if (["system", "iana", "fixed"].includes(v.type)) return `zone ${v.type} ${v.name}`;
+      return Object.getPrototypeOf(v) === Object.prototype ? JSON.stringify(v) : null;
+    });
+    const holds = exportsHash(luxon.made, luxon.Settings);
+    if (settings.includes(null) || holds === null) return null;
+    all.push([nodeCrypto.createHash("sha256").update(fs.readFileSync(luxon.file)).digest("hex"), holds, settings]);
+  }
+  return JSON.stringify(all);
+}
+
 // Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
 // do, where later ones give no value. Found out the first time it matters.
 let uninitializedReadsAsUndefined;
@@ -493,17 +544,23 @@ function readsAsUndefined(ask, own) {
 // The helpers among the names around `fn` in `names`, each with the ways `fn` uses it, or null when one
 // of the names isn't the same in every call. With `inside`, a part of the script, also when one is
 // declared in there: another function of the same text could then have another.
+// `holds` says what each name holds, for `printOf` of pure.mjs: a helper itself, a text for all else.
 function helpersAround(fn, names, inside = undefined) {
-  return lookAround(fn, new Set(names.keys()), ({ held, declared, script }) => {
+  return lookAround(fn, new Set(names.keys()), ({ held, plain, declared, script }) => {
     const helpers = [];
     helpers.usesLuxon = false;
+    helpers.holds = [];
     for (const [name, uses] of names) {
       const how = declared.get(name);
       const value = held.get(name);
       if (inside !== undefined && !encloses(how.holder, inside)) return null;
-      if (held.has(name) && makesSafeStrings(value, uses, how)) continue;
+      if (held.has(name) && makesSafeStrings(value, uses, how)) {
+        helpers.holds.push([name, `SafeString ${Function.prototype.toString.call(nunjucksSafeString())}`]);
+        continue;
+      }
       if (held.has(name) && isLuxon(value, uses, how)) {
         helpers.usesLuxon = true;
+        helpers.holds.push([name, "Luxon"]);
         continue;
       }
       if (typeof value === "function") {
@@ -511,12 +568,41 @@ function helpersAround(fn, names, inside = undefined) {
         const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);
         if (!same || uses.size !== 1 || !uses.has("call")) return null;
         helpers.push(value);
+        helpers.holds.push([name, value]);
+        continue;
       } else if (utilTypes.isRegExp(value)) {
         if (!isSteadyRegex(value, name, uses, how, script)) return null;
       } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
+      helpers.holds.push([name, held.has(name) ? tableText(value) : plain.get(name)]);
     }
     return helpers;
   });
+}
+
+const primitiveText = (v) => `${typeof v} ${Object.is(v, -0) ? "-0" : String(v)}`;
+
+// All there is to a regex, or to a table (see `isTable`), as a text.
+function tableText(value) {
+  if (utilTypes.isRegExp(value)) return `regex ${RegExp.prototype.toString.call(value)}`;
+  const kind = Array.isArray(value) ? "list" : Object.getPrototypeOf(value) === null ? "bare" : "object";
+  return JSON.stringify([kind, ...Reflect.ownKeys(value).map((key) => [String(key), primitiveText(value[key])])]);
+}
+
+// Whether a name that `fn` uses for a built-in, one of `names`, may be one around it instead. True where
+// that can't be told.
+function hidesBuiltIn(fn, names) {
+  // (Code of `node:vm` can have built-ins of its own.)
+  if (Object.getPrototypeOf(fn) !== Function.prototype) return true;
+  const none = inspectFunction(fn, ({ own, inner }) => {
+    for (const { value: scope } of own(inner("[[Scopes]]").objectId).result) {
+      if (!scope?.objectId) continue;
+      if (scope.description === "Global") return true;
+      if (scope.description.startsWith("With Block")) return false;
+      if (own(scope.objectId).result.some((p) => names.has(p.name) || p.name === "arguments")) return false;
+    }
+    return false;
+  });
+  return none !== true;
 }
 
 // Whether the node `outer` is `inner` or holds it.
@@ -578,7 +664,7 @@ function meansGlobal(fn, name) {
 }
 
 // What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
-// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
+// hold (`held`), the other values as texts (`plain`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
 // of that isn't known.
 function lookAround(fn, names, then) {
   const acorn = acornParser();
@@ -587,6 +673,7 @@ function lookAround(fn, names, then) {
     const src = Function.prototype.toString.call(fn);
     // The functions and objects themselves, by name.
     const held = new Map();
+    const plain = new Map();
     const left = new Set(names);
     // Those that hold `undefined`, or, on an older Node, nothing yet.
     const unsure = [];
@@ -603,7 +690,10 @@ function lookAround(fn, names, then) {
           unsure.push(name);
         }
         left.delete(name);
-        if (PRIMITIVES.has(value.type) || value.subtype === "null") continue;
+        if (PRIMITIVES.has(value.type) || value.subtype === "null") {
+          plain.set(name, `${value.type} ${value.unserializableValue ?? JSON.stringify(value.value)}`);
+          continue;
+        }
         // Other scripts see the names of the scope they share.
         if (value.subtype === "proxy" || scope.description === "Script") return null;
         ask("Runtime.callFunctionOn", { objectId: value.objectId, functionDeclaration: "function () { globalThis.__brrrtyFunction = this; }" });
@@ -618,7 +708,7 @@ function lookAround(fn, names, then) {
     const script = scriptsRead.get(scriptId);
     const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names);
     if (!declared || !unsure.every((name) => declared.get(name).kind === "const" && declared.get(name).hasItsValue())) return null;
-    return then({ held, declared, script });
+    return then({ held, plain, declared, script });
   });
 }
 
