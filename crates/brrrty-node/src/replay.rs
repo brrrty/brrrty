@@ -2390,7 +2390,8 @@ fn same_result(x: &Json, y: &Json) -> bool {
     if x == y {
         // Plain data keeps its keys in objects, which compare in any order: the order is what
         // templates list them in, so it must be the same too.
-        let plain = x.get("ok").is_some_and(|ok| ok.get("$j").is_some());
+        let plain =
+            (x.get("ok")).is_some_and(|ok| ok.get("$j").is_some() || ok.get("$J").is_some());
         return !plain || {
             let (x, y) = (x.to_string(), y.to_string());
             x == y

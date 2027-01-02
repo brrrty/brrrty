@@ -494,7 +494,7 @@ fn an_unchanged_value_is_told_from_one_that_only_looks_like_it() {
 fn through_load(expr: &str) -> Option<(String, Decoded)> {
     watch::started();
     let source = format!(
-        "{ENCODE_SOURCE}\nconst v = ({expr});\nprocess.stdout.write(plainText(v, [])?.text ?? JSON.stringify(encodeValue(v, () => 0)));\n"
+        "{ENCODE_SOURCE}\nconst v = ({expr});\nprocess.stdout.write(plainText(v, [], new FlatRecord())?.text ?? JSON.stringify(encodeValue(v, () => 0)));\n"
     );
     let out = match Command::new("node")
         .args(["--input-type=module", "--eval", &source])
@@ -545,7 +545,6 @@ fn a_data_files_plain_value_crosses_as_json() {
 #[test]
 fn only_plain_data_crosses_as_json() {
     for expr in [
-        "{a: undefined}",
         "{a: -0}",
         "{a: NaN}",
         "{a: 1 / 0}",
@@ -560,7 +559,7 @@ fn only_plain_data_crosses_as_json() {
         "{eleventyComputed: {}}",
         "[, 1]",
         "Object.assign([1], {total: 1})",
-        "[((x) => [x, x])({})]",
+        "(() => { const a = []; a.push([a]); return a; })()",
         "(() => { const o = {}; o.o = o; return o; })()",
         "{a: Object.freeze({})}",
         "{get a() { return 1; }}",
@@ -574,5 +573,45 @@ fn only_plain_data_crosses_as_json() {
             return;
         };
         assert!(!text.starts_with(r#"{"$j":"#), "{expr}: {text}");
+        assert!(!text.starts_with(r#"{"$J":"#), "{expr}: {text}");
     }
+}
+
+/// A list or object that 11ty passes as it is in several places is one in each of them, and a copy
+/// where only objects lead to it. Only what holds such a part, or `undefined`, is not plain JSON.
+#[test]
+fn plain_data_with_shared_parts_crosses_as_json() {
+    let Some((text, d)) = through_load(
+        r#"(() => { const t = ["t"], x = { t, n: 1 }; return { one: x, "a\"b": [x, { u: undefined, e: [] }], two: x, last: [x, x.t] }; })()"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        text,
+        r#"{"$J":{"one":{"t":["t"],"n":1},"a\"b":[{"t":{"$i":0},"n":1},{"u":{"$u":1},"e":[]}],"two":{"t":{"$i":0},"n":1},"last":[{"$i":2},{"$i":0}]}}"#
+    );
+    assert!(d.is_exact());
+    let same = |a: &Value, b: &Value| match (a, b) {
+        (Value::Array(a), Value::Array(b)) => std::sync::Arc::ptr_eq(a, b),
+        (Value::Object(a), Value::Object(b)) => std::sync::Arc::ptr_eq(a, b),
+        // value-wildcard-ok: only lists and objects can be shared.
+        _ => false,
+    };
+    let item = |v: &Value, i: usize| match v {
+        Value::Array(a) => a[i].clone(),
+        // value-wildcard-ok: the test fails for anything that is not a list.
+        v => panic!("{v:?}"),
+    };
+    let (one, two) = (get(&d.value, "one"), get(&d.value, "two"));
+    let first = item(get(&d.value, "a\"b"), 0);
+    let last = get(&d.value, "last");
+    assert_eq!(one, two);
+    assert!(!same(one, two) && !same(one, &first));
+    assert!(same(&first, &item(last, 0)));
+    for v in [two, &first] {
+        assert!(same(get(one, "t"), get(v, "t")));
+    }
+    assert!(same(get(one, "t"), &item(last, 1)));
+    let second = item(get(&d.value, "a\"b"), 1);
+    assert_eq!(get(&second, "u"), &Value::Undefined);
 }

@@ -5954,6 +5954,64 @@ fn a_large_data_value_is_not_sent_back_to_node() {
     );
 }
 
+/// The walk that makes the text of a data file's plain value also notes what is in it: the checks
+/// for a change go by that, and make no complete record of it. A part may be in several places.
+#[test]
+fn a_plain_data_value_is_recorded_as_its_text_is_made() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"commonjs\"}"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"sum\", (d) => d.all.length + d.top[0].tags[0]); return { dir: { input: \"src\" } }; };",
+        ),
+        (
+            "src/_data/big.js",
+            r#"module.exports = () => {
+  const tags = ["a", ["b"]];
+  const all = Array.from({ length: 300 }, (_, n) => ({ n, none: undefined, tags }));
+  return { all, by: { first: all[0] }, top: [...all].reverse(), last: { n: 7 } };
+};"#,
+        ),
+        (
+            "src/_data/other.js",
+            "module.exports = { a: [1, { b: 2 }] };",
+        ),
+        (
+            "src/a.njk",
+            "{{ big | sum }}{{ big.top[0].n }}{{ big.by.first.tags[1][0] }}{{ other.a[1].b }}",
+        ),
+    ]);
+    for exports in ["freeze", "walk"] {
+        let o = build(
+            t.path(),
+            &[
+                "--js-config",
+                "node",
+                "--js-data",
+                "node",
+                "--no-order-check",
+            ],
+            &[TRACE, ("BRRRTY_JS_EXPORTS", exports)],
+        );
+        let err = text(&o);
+        assert!(o.status.success(), "{err}");
+        let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert_eq!(page, "300a299b2", "{exports}");
+        let note: Vec<&str> = (err.lines())
+            .filter(|l| l.contains("complete records"))
+            .collect();
+        assert_eq!(
+            note,
+            ["note: complete records of values went over 0 lists and objects"],
+            "{exports}"
+        );
+    }
+}
+
 /// Nor is one with a part that it holds in several places: a function finds the same list or object
 /// in each of them, and the one a template picked out of it.
 #[test]
