@@ -112,6 +112,7 @@ pub mod codes {
     pub const TZ_INVALID: &str = "tz-invalid";
     pub const SYMLINK_BROKEN: &str = "symlink-broken";
     pub const SYMLINK_LOOP: &str = "symlink-loop";
+    pub const SYNTAX_HIGHLIGHT_EMPTY: &str = "syntax-highlight-empty";
     pub const SYNTAX_HIGHLIGHT_FAILED: &str = "syntax-highlight-failed";
     pub const SYNTAX_HIGHLIGHT_UNSUPPORTED: &str = "syntax-highlight-unsupported";
     pub const TEMPLATE_ENGINE_OVERRIDE_INVALID: &str = "template-engine-override-invalid";

@@ -1600,6 +1600,7 @@ function pathHash(file) {
 // Only for the functions the config gave as it loaded, before there was a page. One made later may
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
+luxonPrint = luxonText;
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
 isGlobalTo = meansGlobal;
 nunjucksSafeString = siteSafeString;
@@ -9143,6 +9144,15 @@ async function waits(promise) {
   return !settled;
 }
 
+// What a data file's function or its format's parser gave, which 11ty calls for each template:
+// one that waits puts that template after those that wait for less.
+async function calledValue(given, state) {
+  if (given !== null && typeof given === "object" && typeof given.then === "function") {
+    if (await waits(given)) state.waited = "call";
+  }
+  return await given;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
@@ -9186,13 +9196,13 @@ async function getDataValue(absolutePath, call, state) {
   if (custom) {
     // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
     // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
-    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
+    if (!custom.read) return await calledValue(custom.parser(absolutePath, absolutePath), state);
     let contents = fs.readFileSync(absolutePath, custom.encoding);
     if (typeof contents === "string") {
       contents = contents.trim();
       if (!contents) return {};
     }
-    return await custom.parser(contents, absolutePath);
+    return await calledValue(custom.parser(contents, absolutePath), state);
   }
   const imported = dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
   // Before 22.12 or so, Node itself reads any module's file without blocking, so there has to be a
@@ -9204,11 +9214,7 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = value(argument || {});
-    if (value !== null && typeof value === "object" && typeof value.then === "function") {
-      if (await waits(value)) state.waited = "call";
-    }
-    value = await value;
+    value = await calledValue(value(argument || {}), state);
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
@@ -13215,6 +13221,7 @@ async function handle(req) {
         return { ok: null };
       }
       if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.print === true || req.datedPrint === true) return { ok: printOf(getHandle(req.handle), req.datedPrint === true) };
       if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
@@ -14000,6 +14007,7 @@ function finishRequest(req, run, reply) {
 }
 
 recordImageBuiltIns();
+noteBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.

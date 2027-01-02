@@ -284,6 +284,25 @@ pub(crate) struct Located {
     pub link: Option<String>,
 }
 
+/// The custom extension whose `compile` renders a page's permalink strings, and the page's file.
+#[derive(Debug, Clone)]
+pub(crate) enum PermalinkCompiler {
+    /// The page's own extension, before 11ty 3. When its `compile` gives nothing, the page goes
+    /// to its default path.
+    Own { ext: String, file: PathBuf },
+    /// The one a Markdown or HTML page runs through first (`markdownTemplateEngine`,
+    /// `htmlTemplateEngine`). 11ty calls what its `compile` gives, so nothing is an error.
+    First { ext: String, file: PathBuf },
+}
+
+/// What a permalink string becomes.
+enum Text {
+    Rendered(String),
+    AsWritten,
+    /// Nothing came back: the page goes to its default path.
+    Default,
+}
+
 /// Renders a page's permalink against its data and resolves it. Built once
 /// per page; pagination calls [`Locator::locate`] again for each page it
 /// generates, with that page's data.
@@ -325,10 +344,8 @@ pub(crate) struct Locator<'a> {
     /// The page's source file, when its extension's `compileOptions.permalink` is a function:
     /// the permalink renders the way that function says.
     pub hook: Option<PathBuf>,
-    /// The custom extension a Markdown or HTML page runs through first
-    /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
-    /// permalink string.
-    pub pre: Option<(String, PathBuf)>,
+    /// The custom extension whose `compile` renders every permalink string.
+    pub compiler: Option<PermalinkCompiler>,
     pub extensions: ExtensionCheck,
     /// Where a permalink without an extension is noted instead of refused.
     pub late: Option<&'a LateExtensions>,
@@ -474,21 +491,21 @@ impl Locator<'_> {
         let render = !matches!(data.get("dynamicPermalink"), Some(Value::Bool(false)));
         // 11ty's `renderPermalink`, for every permalink string (a front matter string, each
         // value of an object): through the extension's `compileOptions.permalink` when it has
-        // one, else rendered when it has template syntax. `None`: used as written.
-        let text = |s: &str, undefined: &mut BTreeSet<String>| -> Result<Option<String>, Problem> {
+        // one, else rendered when it has template syntax.
+        let text = |s: &str, undefined: &mut BTreeSet<String>| -> Result<Text, Problem> {
             if !render {
-                return Ok(None);
+                return Ok(Text::AsWritten);
             }
             if self.hook.is_some() {
-                return self.render_hook(s, data).map(Some);
+                return self.render_hook(s, data).map(Text::Rendered);
             }
-            if let Some((ext, file)) = &self.pre {
-                return self.render_pre(ext, file, s, data).map(Some);
+            if let Some(compiler) = &self.compiler {
+                return self.render_compiler(compiler, s, data);
             }
             if self.data_engine.compiles(s, self.computed)? {
-                return self.render(s, data, undefined).map(Some);
+                return self.render(s, data, undefined).map(Text::Rendered);
             }
-            Ok(None)
+            Ok(Text::AsWritten)
         };
         let rendered = match value {
             // No `permalink` (none, null, undefined, `false`, `""`: all falsy): 11ty still asks
@@ -502,12 +519,15 @@ impl Locator<'_> {
             Some(Value::String(s)) if s.is_empty() && render && self.hook.is_some() => {
                 self.default_hook(data, value)?
             }
+            // `""` is falsy: 11ty renders nothing.
+            Some(Value::String(s)) if s.is_empty() && self.compiler.is_some() => value.cloned(),
             Some(Value::String(s)) => match text(s, undefined)? {
-                Some(out) if out.is_empty() => {
+                Text::Rendered(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
                 }
-                Some(out) => Some(Value::String(out.into())),
-                None => value.cloned(),
+                Text::Rendered(out) => Some(Value::String(out.into())),
+                Text::AsWritten => value.cloned(),
+                Text::Default => None,
             },
             Some(Value::Object(o)) if !o.is_empty() => {
                 let mut out = Data::with_capacity(o.len());
@@ -516,8 +536,9 @@ impl Locator<'_> {
                         return Err(map_unsupported(self.rel));
                     };
                     let made = match text(s, undefined)? {
-                        Some(made) => made,
-                        None => s.to_string(),
+                        Text::Rendered(made) => made,
+                        Text::AsWritten => s.to_string(),
+                        Text::Default => return Err(map_unsupported(self.rel)),
                     };
                     out.insert(key.clone(), Value::String(made.into()));
                 }
@@ -693,15 +714,15 @@ impl Locator<'_> {
         }
     }
 
-    /// A permalink string rendered by the `compile` of the custom extension the page runs
-    /// through first.
-    fn render_pre(
+    /// A permalink string rendered by the `compile` of a custom extension.
+    fn render_compiler(
         &self,
-        ext: &str,
-        file: &Path,
+        compiler: &PermalinkCompiler,
         template: &str,
         data: &Data,
-    ) -> Result<String, Problem> {
+    ) -> Result<Text, Problem> {
+        let (PermalinkCompiler::Own { ext, file } | PermalinkCompiler::First { ext, file }) =
+            compiler;
         let calls = crate::data::js_calls().ok_or_else(|| {
             Problem::error(
                 codes::JS_DATA_FUNCTION,
@@ -711,7 +732,10 @@ impl Locator<'_> {
         })?;
         let scope = Value::Object(Arc::new(data.clone()));
         match calls.render_string(ext, file, template, &scope, self.traps, self.shown)? {
-            Value::String(s) => Ok(s.to_string()),
+            Value::String(s) => Ok(Text::Rendered(s.to_string())),
+            Value::Undefined if matches!(compiler, PermalinkCompiler::Own { .. }) => {
+                Ok(Text::Default)
+            }
             // value-wildcard-ok: any value that is not a string is the same error
             other => Err(Problem::error(
                 codes::PERMALINK_INVALID,

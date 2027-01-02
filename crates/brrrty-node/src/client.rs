@@ -4797,6 +4797,14 @@ impl JsRuntime for Worker {
         matches!(self.what_read(f, "onlyJson"), Some(Value::Bool(true)))
     }
 
+    fn print_of(&mut self, f: FnHandle, dated: bool) -> Option<String> {
+        let what = if dated { "datedPrint" } else { "print" };
+        let Value::String(print) = self.what_read(f, what)? else {
+            return None;
+        };
+        Some(print.to_string())
+    }
+
     fn proof_takes_safe_strings(&mut self) -> bool {
         let text = op_text("isPure", |t| t.push_str(",\"safeStrings\":true"));
         let reply = self.request(Request::new("isPure", text), "Nunjucks's `SafeString`");

@@ -2900,7 +2900,7 @@ function configRecorder() {
         // 11ty writes a virtual template of such an alias as it is: no front matter is read
         // (`useJavaScriptImport`), and no string of it is rendered.
         const writesVirtual = jsAlias && typeof entry.compile !== "function" && (!("useJavaScriptImport" in entry) || Boolean(entry.useJavaScriptImport)) && (!("getData" in entry) || entry.getData === false) && (permalink === undefined || permalink === "raw");
-        (values.extensions ||= []).push({ name, writesVirtual, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport, readsText: !jsAlias && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
+        (values.extensions ||= []).push({ name, writesVirtual, output: String(entry.outputFileExtension ?? "html"), permalink: typeof permalink === "function" ? "function" : permalink === undefined && !jsAlias ? "unset" : "asWritten", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport, readsText: !jsAlias && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }

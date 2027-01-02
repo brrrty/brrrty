@@ -6,6 +6,7 @@ pub(crate) mod layout;
 mod partials;
 mod variable;
 
+use crate::TagAt;
 use crate::ast::{Tag, TagKind};
 use crate::render::{R, Renderer};
 
@@ -52,7 +53,11 @@ pub(crate) fn render(r: &mut Renderer<'_>, tag: &Tag, out: &mut String) -> R<()>
                 .get(&tag.name)
                 .expect("a raw block is parsed only when the engine has it")
                 .clone();
-            let html = f(args, body).map_err(|e| {
+            let at = TagAt {
+                template: &r.template,
+                line: tag.span.line,
+            };
+            let html = f(at, args, body).map_err(|e| {
                 let err = crate::render::RenderErr::new(e.kind, e.message);
                 match e.help {
                     Some(h) => err.with_help(h),

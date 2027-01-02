@@ -3008,3 +3008,178 @@ fn a_name_from_the_extensions_permalink_goes_in_the_page_number_folder() {
         }
     }
 }
+
+/// A site of one `.foo` page on 11ty `version`, whose extension has `options` besides a
+/// `compile` that changes the first `one` to `two`.
+fn string_permalink_site(version: &str, options: &str, source: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ {options} compile: (input) => () => input.trim().replace("one", "two") }});
+}};
+"#
+    );
+    let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+    site(&[
+        ("eleventy.config.js", &config),
+        ("node_modules/@11ty/eleventy/package.json", &package),
+        ("src/a.foo", source),
+    ])
+}
+
+/// The files `string_permalink_site` writes, relative to `_site`.
+fn string_permalink_output(version: &str, options: &str, source: &str) -> Vec<String> {
+    let t = string_permalink_site(version, options, source);
+    let o = build(t.path());
+    assert!(o.status.success(), "{version} {options}: {}", text(&o));
+    let out = t.path().join("_site");
+    let mut found = Vec::new();
+    let mut dirs = vec![out.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let rel = path.strip_prefix(&out).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Before 11ty 3.0.0-alpha.13 a custom extension's `compile` renders its pages' `permalink`
+/// strings too, unless `compileOptions.permalink` says otherwise (brrrty#1463).
+#[test]
+fn before_11ty_3_compile_renders_the_permalink_string() {
+    if !has_node() {
+        return;
+    }
+    let page = "---\npermalink: /one/index.html\n---\none one\n";
+    let raw = r#"compileOptions: { permalink: "raw" },"#;
+    for (version, options, written) in [
+        ("1.0.2", "", "two/index.html"),
+        ("2.0.1", "", "two/index.html"),
+        ("3.0.0-alpha.12", "", "two/index.html"),
+        ("3.0.0-alpha.13", "", "one/index.html"),
+        ("3.0.0", "", "one/index.html"),
+        ("2.0.1", raw, "one/index.html"),
+        ("2.0.1", "compileOptions: {},", "two/index.html"),
+    ] {
+        assert_eq!(
+            string_permalink_output(version, options, page),
+            [written],
+            "{version} {options}"
+        );
+    }
+    // `""` is falsy, so 11ty renders nothing and uses the default.
+    assert_eq!(
+        string_permalink_output("2.0.1", "", "---\npermalink: \"\"\n---\none\n"),
+        ["a/index.html"]
+    );
+}
+
+/// A `compile` that returns no render function for a permalink leaves the page at its default
+/// path, as 11ty's `_render` does.
+#[test]
+fn before_11ty_3_a_permalink_compile_returning_nothing_gives_the_default_path() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", { compile: (input) => input.startsWith("/") ? undefined : () => input });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+        ),
+        ("src/a.foo", "---\npermalink: /one/index.html\n---\nbody"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "body"
+    );
+}
+
+/// An alias of `11ty.js` hands a permalink string back as it is on 11ty 2.x, also through
+/// `defaultRenderer`, so its own `compile` must not be given the page.
+#[test]
+fn before_11ty_3_an_11ty_js_alias_uses_the_permalink_as_written() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("tpl.js");
+  c.addExtension("tpl.js", { key: "11ty.js", compile: function () {
+    return async function (data) { return await this.defaultRenderer(data); };
+  } });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+        ),
+        (
+            "src/a.tpl.js",
+            "module.exports = { data: { permalink: '/one/index.html' }, render: () => 'x' };",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/one/index.html")).unwrap(),
+        "x"
+    );
+}
+
+/// Only a page's own extension may give no render function for a permalink. 11ty's Markdown and
+/// HTML engines call what the `markdownTemplateEngine` or `htmlTemplateEngine` returned, so
+/// there the build stops, on every version (probed for Markdown on 2.0.1 and 3.1.8).
+#[test]
+fn a_template_engine_returning_nothing_for_a_permalink_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    for (engine, page) in [
+        ("markdownTemplateEngine", "src/a.md"),
+        ("htmlTemplateEngine", "src/a.html"),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ compile: (input) => input.startsWith("/") ? undefined : () => input }});
+  return {{ dir: {{ input: "src" }}, {engine}: "foo" }};
+}};
+"#
+        );
+        for version in ["2.0.1", "3.1.8"] {
+            let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            for permalink in ["/one/index.html", "{ build: /one/index.html }"] {
+                let source = format!("---\npermalink: {permalink}\n---\nbody\n");
+                let t = site(&[
+                    ("eleventy.config.js", &config),
+                    ("node_modules/@11ty/eleventy/package.json", &package),
+                    (page, &source),
+                ]);
+                let o = build(t.path());
+                let case = format!("{version} {page} {permalink}: {}", text(&o));
+                assert!(!o.status.success(), "{case}");
+                assert!(
+                    text(&o).contains("the custom template engine's permalink rendered undefined"),
+                    "{case}"
+                );
+                assert!(!t.path().join("_site/a/index.html").exists(), "{case}");
+            }
+        }
+    }
+}

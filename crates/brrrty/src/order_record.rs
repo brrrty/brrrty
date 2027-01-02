@@ -6,10 +6,10 @@
 //! elsewhere. A file that is in none of these kinds counts as code: at worst a check runs that
 //! wasn't needed. So does a lockfile, `package.json` or `.env*` file, even one that is copied.
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -48,6 +48,8 @@ pub struct Watch {
     holds: bool,
     /// Nothing but content changed, but a build without the check failed where one with it passed.
     needs_check: bool,
+    /// The [`Record::id`] of the record this build makes.
+    id: u64,
 }
 
 impl Watch {
@@ -96,7 +98,28 @@ impl Watch {
             kept,
             holds,
             needs_check,
+            // (Keys that are random in each of them.)
+            id: RandomState::new().build_hasher().finish(),
         })
+    }
+
+    /// Let the build keep what the site's functions gave. What is there is used only if the build leaves
+    /// the check out, so for after [`Watch::skip_check`].
+    pub fn keep_calls(&self) {
+        let (Some(folder), Some(name)) = (
+            brrrty_node::cache_folder(&self.root, "kept-calls"),
+            self.file.file_name(),
+        ) else {
+            return;
+        };
+        prune(&folder);
+        let keeps = order_check::Keeps {
+            file: folder.join(name),
+            new: self.id,
+            old: self.kept.as_ref().filter(|_| self.holds).map(|r| r.id),
+            write: brrrty_node::write_whole,
+        };
+        order_check::keep_calls(&self.root, keeps);
     }
 
     /// Leave the check out of this build if nothing but content changed.
@@ -230,6 +253,7 @@ impl Watch {
         });
         let unsettled = unsettled.map(|(f, _)| f.display().to_string());
         Some(Record {
+            id: self.id,
             settings: self.settings,
             node: name_of(&node),
             serial: brrrty_js::serial::requested(&self.root),
@@ -271,7 +295,7 @@ pub fn forget(root: &Path) {
 /// How long a record that no build goes by is kept.
 const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
-/// Remove the records in `folder` of projects that weren't built for a while.
+/// Remove the records in `folder`, or what is kept for them, of projects that weren't built for a while.
 fn prune(folder: &Path) {
     for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let age = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
@@ -717,6 +741,9 @@ impl Rules {
 
 /// What a check that passed held for.
 struct Record {
+    /// What tells this record from any other, of this project too: what functions gave is kept for it
+    /// ([`order_check::kept_calls`]).
+    id: u64,
     settings: u64,
     /// The Node it ran in ([`name_of`]).
     node: String,
@@ -803,6 +830,7 @@ impl Record {
                 .collect()
         };
         Some(Record {
+            id: v.get("id")?.as_u64()?,
             settings: v.get("settings")?.as_u64()?,
             node: v.get("node")?.as_str()?.to_string(),
             serial: v.get("serial")?.as_bool()?,
@@ -849,6 +877,7 @@ impl Record {
             return None;
         }
         let body = json!({
+            "id": self.id,
             "settings": self.settings,
             "node": self.node,
             "serial": self.serial,

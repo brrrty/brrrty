@@ -21,7 +21,7 @@ pub use client::{RunMode, Waiting, Worker, WorkerError, encode, harmless_methods
 pub use decode::decode;
 pub use find::{AskedNode, MIN_NODE, NodeInfo, NodeMissing, ask_node, find_node, parse_version};
 pub use size::note_output;
-pub use walk_memo::{CACHE_FOLDERS, LOCKFILES, cache_folder, identity, stamp};
+pub use walk_memo::{CACHE_FOLDERS, LOCKFILES, cache_folder, identity, stamp, write_whole};
 pub use write_log::log_writes;
 
 /// The worker's value encoding, as JavaScript source.

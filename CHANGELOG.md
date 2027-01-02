@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.220 - 2027-01-01
+
+- Changes output: before 11ty 3, a custom extension's `compile` now also renders its pages' `permalink` when it has no `compileOptions.permalink`, so those pages no longer go to another path with no error (#1463, #1810).
+- Changes output: a layout's JavaScript function that reads another page's content is now called once, as in 11ty. A function that keeps state could write a wrong page with no error. Some builds send more content to Node and may be a little slower (#1454, #1811).
+- Changes output: page 2 and on of a paginated page named by its extension's `compileOptions.permalink` now go in 11ty's page-number folder (#1220, #1804).
+- Changes output: a virtual template at the path of a file that `templateFormats` copies now stops the build, as in 11ty, where the file was copied with a warning (#1231, #1805).
+- Changes output: the syntaxhighlight plugin added in `brrrty.config.rhai` now ignores the options your version doesn't read, and stops the build on a Prism that Brrrty has no grammars for. Version ranges in package.json resolve as npm does, and one that can't be read is now an error (#1033, #1040, #1801).
+- `brrrty init` no longer writes a TODO for an unset `$npm_config_*` word passed to `eleventy` in a package.json script (#1020, #1799).
+- `brrrty doctor --verify` no longer reports a false difference for sites that format the current date with `Intl.DateTimeFormat` (#1772, #1797).
+- Faster builds after an edit for configs that run in Node: date filters that use Luxon, `JSON.stringify` filters and functions written as methods are answered without asking Node again. A build now stops with an error if a Luxon setting or `JSON.stringify` is changed during rendering in a way such a filter would show (#1766, #1787, #1790, #1791, #1792).
+- Faster builds after an edit: less work to look ahead of the config and for refusals that are never shown (#1028, #1086, #1802, #1803).
+- Faster builds for sites whose computed data describes every page (#1211, #1806).
+- Less work in Node: before Node 22.15 a build no longer lists the loaded scripts where it doesn't need to, configs that add to built-in prototypes have their files read once, and loading `node:vm`, `node:v8` or `node:inspector` no longer counts as using it (#996, #1292, #1766, #1796, #1808, #1809).
+
 ## 0.2.219 - 2027-01-01
 
 - Changes output: a code block inside a `markdown` fence has its language class once again, where since 0.2.216 it could be written twice with no error (#1779, #1780).

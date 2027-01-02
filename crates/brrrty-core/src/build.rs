@@ -33,13 +33,15 @@ use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::options::{CustomExtension, custom_entry};
+use crate::options::{CustomExtension, CustomPermalink, custom_entry};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::permalink::{
+    ExtensionCheck, LateExtensions, Located, Locator, Permalink, PermalinkCompiler, moved_to,
+};
 use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
@@ -408,9 +410,9 @@ struct Templ {
     order: OrderTemplate,
     /// The layouts its data names, by the names they are named with.
     order_layouts: Vec<(String, OrderLayout)>,
-    /// The JavaScript data files that apply to it, as 11ty finds them
-    /// (relative to the input folder).
-    js_data: Vec<PathBuf>,
+    /// The data files that apply to it and can change when 11ty adds it: the JavaScript ones,
+    /// and those of an added format whose parser waits (relative to the input folder).
+    order_data: Vec<PathBuf>,
     /// A JavaScript data file that didn't run applies to it.
     js_data_unrun: bool,
     pages: Pages,
@@ -457,12 +459,12 @@ impl OrderUnknown {
     fn of(templates: &[Templ], data: &DirDataIndex) -> OrderUnknown {
         // A file that waits as it loads holds all its templates up together: that moves none of them
         // where it covers every template.
-        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.js_data).collect();
+        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.order_data).collect();
         waiting.retain(|f| data.waits(f) != DataWait::None);
         waiting.sort();
         waiting.dedup();
         let moves = |f: &&PathBuf| {
-            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.js_data.contains(f))
+            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.order_data.contains(f))
         };
         let waiting = waiting.into_iter().find(moves).map(|f| slash_path(f));
         let clash = js_data_clash(templates);
@@ -477,7 +479,7 @@ impl OrderUnknown {
             }
             if let Some(file) = &waiting {
                 return Some(format!(
-                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a JavaScript data file that waits for something ({file}, as it loads or in its function) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
+                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a data file that waits for something ({file}, as it loads, in its function or in its `addDataExtension` parser) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
                 ));
             }
             clash.as_ref().map(|(a, b)| format!(
@@ -500,8 +502,8 @@ impl OrderUnknown {
 fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
     let mut sets: Vec<&Vec<PathBuf>> = Vec::new();
     for t in templates {
-        if !t.js_data.is_empty() && !sets.contains(&&t.js_data) {
-            sets.push(&t.js_data);
+        if !t.order_data.is_empty() && !sets.contains(&&t.order_data) {
+            sets.push(&t.order_data);
         }
     }
     let shown = |p: &PathBuf| slash_path(p);
@@ -527,18 +529,18 @@ fn load_site(
     input_dir: String,
     timing: &'static Timing,
 ) -> Site {
-    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.order_data).collect();
     files.sort();
     files.dedup();
     let set = |(i, t): (usize, &Templ)| {
         let alone = |f: &PathBuf| data.waits(f) == DataWait::Call;
-        if t.order.unplaced.is_some() || t.js_data.iter().any(alone) {
+        if t.order.unplaced.is_some() || t.order_data.iter().any(alone) {
             SetOf::Alone(i)
-        } else if t.js_data.is_empty() {
+        } else if t.order_data.is_empty() {
             SetOf::NoFiles
         } else {
             files
-                .binary_search(&&t.js_data)
+                .binary_search(&&t.order_data)
                 .map_or(SetOf::Alone(i), SetOf::Files)
         }
     };
@@ -575,7 +577,7 @@ struct Deferred {
     permalink_line: Option<usize>,
     output_ext: Option<String>,
     custom: Option<String>,
-    pre: Option<(String, PathBuf)>,
+    compiler: Option<PermalinkCompiler>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -1874,6 +1876,17 @@ fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBu
     ))
 }
 
+/// The custom extension and file of the page at `rel` when 11ty renders its permalink strings
+/// through that extension's own `compile`.
+fn compiled_permalink_extension(shared: &Shared<'_>, rel: &Path) -> Option<PermalinkCompiler> {
+    let c = custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Compile)?;
+    let full = shared.input.join(rel);
+    Some(PermalinkCompiler::Own {
+        ext: c.name.clone(),
+        file: full.canonicalize().unwrap_or(full),
+    })
+}
+
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
 /// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
 fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
@@ -1883,7 +1896,7 @@ fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
 /// The file of the template at `rel` when its custom extension's `compileOptions.permalink` is a
 /// function: its permalinks render in Node.
 fn permalink_hook(shared: &Shared<'_>, rel: &Path) -> Option<PathBuf> {
-    custom_of(shared, rel).filter(|c| c.permalink_fn)?;
+    custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Function)?;
     let full = shared.input.join(rel);
     Some(full.canonicalize().unwrap_or(full))
 }
@@ -2215,6 +2228,8 @@ fn load_page_inner(
         None => (text.as_str(), body, source_body_line),
     };
     let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
+    // With an override, its engine renders the permalink, not the extension's `compile`.
+    let compiled_permalink = compiled_permalink_extension(shared, rel).filter(|_| over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
@@ -2579,7 +2594,10 @@ fn load_page_inner(
         custom: custom_of(shared, rel).map(|c| c.name.as_str()),
         added: shared.custom_extensions,
         hook: permalink_hook(shared, rel),
-        pre: pre_ext.clone(),
+        compiler: pre_ext
+            .clone()
+            .map(|(ext, file)| PermalinkCompiler::First { ext, file })
+            .or(compiled_permalink),
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
@@ -2610,7 +2628,11 @@ fn load_page_inner(
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
-    let js_data: Vec<PathBuf> = js_files().cloned().collect();
+    let order_data: Vec<PathBuf> = order_files
+        .iter()
+        .filter(|f| is_js(&f.to_string_lossy()) || shared.dir_data.waits(f) != DataWait::None)
+        .cloned()
+        .collect();
     // One that didn't run may set `tags` or `date`: the collections can't
     // be known at all.
     let js_data_unrun = js_files().any(|f| !shared.dir_data.ran(f));
@@ -2701,7 +2723,7 @@ fn load_page_inner(
             computed_tags,
             order: order_template.clone(),
             order_layouts: order_layouts.clone(),
-            js_data,
+            order_data,
             js_data_unrun,
             pages,
             date_problem: date_problem.clone(),
@@ -2785,7 +2807,7 @@ fn load_page_inner(
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
             custom: locator.custom.map(str::to_string),
-            pre: locator.pre.clone(),
+            compiler: locator.compiler.clone(),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -3304,7 +3326,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             added: shared.custom_extensions,
             hook: permalink_hook(shared, &self.rel),
-            pre: self.pre.clone(),
+            compiler: self.compiler.clone(),
             extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
@@ -3412,7 +3434,9 @@ fn check_custom_override(
     if let Some((key, _, _)) = computed.first() {
         return refuse(format!("it has a computed string (`{key}`)"));
     }
-    if c.permalink_fn && DataEngine::new("", Some(over), shared.template_engines)?.is_custom() {
+    if c.permalink == CustomPermalink::Function
+        && DataEngine::new("", Some(over), shared.template_engines)?.is_custom()
+    {
         return refuse(
             "the extension has a `compileOptions.permalink` function, and `markdownTemplateEngine` is a custom engine".to_string(),
         );
@@ -4337,6 +4361,43 @@ fn may_show(path: &[String], key: &str, plain: &PlainReads<'_>) -> bool {
     collection || leads(path) || in_data(path)
 }
 
+/// The warning on a `{% highlight %}` at `line` of `template` whose code plugin 2.0's Liquid
+/// tag leaves out, as it does in 11ty.
+fn dropped_code_warning(
+    langs: &Langs<'_>,
+    prepared: &[Prepared],
+    template: &str,
+    line: usize,
+) -> Problem {
+    let name = Path::new(template);
+    // A page's and a layout's lines count from their body.
+    let (path, offset) = prepared
+        .iter()
+        .find_map(|p| {
+            if p.source.shown == name {
+                return Some((p.source.shown.clone(), p.source.body_line));
+            }
+            let l = p.layouts().iter().find(|l| l.shown == name)?;
+            Some((l.shown.clone(), l.body_line))
+        })
+        .unwrap_or_else(|| {
+            let shown = name
+                .is_absolute()
+                .then(|| langs.liquid_loader.shown(name))
+                .flatten();
+            (shown.unwrap_or_else(|| name.to_path_buf()), 0)
+        });
+    Problem::warning(
+        codes::SYNTAX_HIGHLIGHT_EMPTY,
+        "`{% highlight %}` writes an empty block, so the code in it isn't on the page",
+    )
+    .with_path(path)
+    .at(line + offset, 1)
+    .with_help(
+        "11ty writes the same with this version of @11ty/eleventy-plugin-syntaxhighlight. Version 3.2.2 or later writes the code",
+    )
+}
+
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
     crate::trace::phase("build done");
@@ -5114,6 +5175,8 @@ fn build_once(
         all.extend(found.iter().cloned());
         p.with_mutations(&all)
     });
+    // The templates and lines of the `{% highlight %}` tags whose code was left out.
+    let dropped_code: Arc<Mutex<BTreeSet<(String, usize)>>> = Arc::default();
     // `{% highlight %}`, from the syntax highlighting plugin.
     // A paired `highlight` shortcode of the site's own replaces the plugin's tag, as the later
     // registration does in 11ty: it gets the evaluated language, and the fence it returns is
@@ -5128,10 +5191,14 @@ fn build_once(
         && !user_highlight
     {
         let plugin = Arc::new(plugin.clone());
+        let dropped_code = dropped_code.clone();
         engine.register_raw_block(
             "highlight",
-            Arc::new(move |args: &str, body: &str| {
+            Arc::new(move |at, args: &str, body: &str| {
                 use brrrty_liquid::{ErrorKind, TagError};
+                if plugin.liquid_tag_drops(body) {
+                    lock(&dropped_code).insert((at.template.to_string(), at.line));
+                }
                 plugin.liquid_tag(args, body).map_err(|e| {
                     let (code, message, help) = e.parts("this `{% highlight %}`");
                     TagError {
@@ -8132,6 +8199,10 @@ fn build_once(
         }
         _ => None,
     });
+    let _keeping = js_calls
+        .as_ref()
+        .filter(|_| !mode.dry_run && !mode.survey && !report.has_errors())
+        .and_then(|c| c.keep_calls());
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.
@@ -8720,6 +8791,11 @@ fn build_once(
     for p in unwritten_refusals {
         report_problem(&mut report, p);
     }
+    for (template, line) in lock(&dropped_code).iter() {
+        report
+            .problems
+            .push(dropped_code_warning(&langs, &prepared, template, *line));
+    }
     if strict && has_error(&report) {
         return finish(report, strict, start);
     }
@@ -9255,7 +9331,7 @@ fn unplace_js_layouts(
         let timing = Timing::on_node(eleventy_major, node_major);
         // A JavaScript data file may wait for something outside too, and so may the layout: which
         // is done first isn't known.
-        let clash = templates.iter().any(|t| !t.js_data.is_empty())
+        let clash = templates.iter().any(|t| !t.order_data.is_empty())
             && layouts.values().any(|l| l.load == LoadTime::Outside);
         if !clash
             && crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing)
