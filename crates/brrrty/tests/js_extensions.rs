@@ -3201,7 +3201,10 @@ fn ignores_starts_with_11tys_default_entries() {
 "#;
     let two = r#"["**/node_modules/**",".git/**"]"#;
     for (version, expected) in [
-        ("1.0.2", r#"[["node_modules/**"],["node_modules/**"],[]]"#.to_string()),
+        (
+            "1.0.2",
+            r#"[["node_modules/**"],["node_modules/**"],[]]"#.to_string(),
+        ),
         ("2.0.1", format!("[{two},{two},{two}]")),
         ("3.1.8", format!("[{two},{two},{two}]")),
     ] {
@@ -3209,6 +3212,8 @@ fn ignores_starts_with_11tys_default_entries() {
         let t = site(&[
             ("eleventy.config.js", config),
             ("node_modules/@11ty/eleventy/package.json", &package),
+            // What the version is found through.
+            ("node_modules/@11ty/eleventy/index.js", ""),
             ("src/a.foo", "a\n"),
         ]);
         let o = build(t.path());
@@ -3271,6 +3276,9 @@ fn deleting_a_default_ignore_reads_what_it_ignored() {
             text(&o)
         );
         // The root `.gitignore` still covers the root's own folder.
-        assert!(!out.join("node_modules/pkg/c/index.html").exists(), "{delete}");
+        assert!(
+            !out.join("node_modules/pkg/c/index.html").exists(),
+            "{delete}"
+        );
     }
 }

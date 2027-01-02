@@ -379,6 +379,7 @@ pub fn apply(
     ignores.retain(|i| !config.ignores.contains(i));
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
+    config.walk_node_modules = matches!(val("walkNodeModules"), Some(Value::Bool(true)));
 
     if let Some(replaced) = val("replacedFilters") {
         for (engine, names) in [
