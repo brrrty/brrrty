@@ -13200,8 +13200,7 @@ async function handle(req) {
     case "noted":
       return { ok: await notedNow(req.of) };
     case "unsureAfter":
-      unsureAfter(req.of);
-      return { ok: null };
+      return { ok: unsureAfter(req.of) };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "returnedChanged":

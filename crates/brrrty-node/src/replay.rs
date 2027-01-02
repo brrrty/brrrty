@@ -68,6 +68,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brrrty_js::functions::Moment;
+use brrrty_js::order_check::Unsure;
 use brrrty_js::runtime::{MOST_STARTS, RuntimeFailure};
 use serde_json::{Value as Json, json};
 
@@ -207,10 +208,14 @@ impl Noted {
         Ok(())
     }
 
-    /// Those that a replay has otherwise: the handler's number and the name.
-    pub fn unlike(&self) -> Vec<(u64, String)> {
+    /// Those that a replay has otherwise. The handlers' places aren't looked up yet.
+    pub fn unlike(&self) -> Vec<Unsure> {
         let unlike = self.unlike.lock().unwrap_or_else(|e| e.into_inner());
-        let of = |&i: &usize| (self.names[i].0, self.names[i].1.clone());
+        let of = |&i: &usize| Unsure {
+            handler: self.names[i].0,
+            name: self.names[i].1.clone(),
+            place: None,
+        };
         unlike.iter().map(of).collect()
     }
 }

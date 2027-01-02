@@ -12,6 +12,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
+/// What an `eleventy.after` handler reads that may follow the order of the pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsure {
+    /// The handler's number.
+    pub handler: u64,
+    /// The name it reads.
+    pub name: String,
+    /// Where the handler is written, as `file:line:column`; empty where Node can't say. `None` until
+    /// it is looked up.
+    pub place: Option<String>,
+}
+
 #[derive(Default)]
 struct Build {
     /// It leaves the check out.
@@ -25,7 +37,7 @@ struct Build {
     /// It failed without the check, and is made again with it.
     failed: bool,
     /// See [`unsure_after`].
-    unsure_after: Vec<(u64, String)>,
+    unsure_after: Vec<Unsure>,
     /// See [`set_called`].
     called: Calls,
     /// Those of the last build that ran the check, where this one leaves it out.
@@ -157,8 +169,8 @@ pub fn begin(root: &Path) {
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `unsure_after`: what it found of the
 /// `eleventy.after` handlers ([`unsure_after`]). `checked`: its calls of the config's functions
-/// ([`called`]), with the lists they gave.
-pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked: Calls) {
+/// ([`called`]), with the lists those gave.
+pub fn skip(root: &Path, serial: bool, unsure_after: Vec<Unsure>, checked: Calls) {
     let key = key(root);
     if serial {
         crate::serial::request(root, crate::serial::Why::State);
@@ -286,15 +298,15 @@ pub fn called(root: &Path) -> Calls {
 }
 
 /// What `eleventy.after` handlers read that the check, in this build or the last that ran it, found
-/// may follow the order of the pages: the handler's number and the name it reads, each.
-pub fn unsure_after(root: &Path) -> Vec<(u64, String)> {
+/// may follow the order of the pages.
+pub fn unsure_after(root: &Path) -> Vec<Unsure> {
     let builds = builds();
     let build = builds.get(&key(root));
     build.map(|b| b.unsure_after.clone()).unwrap_or_default()
 }
 
-/// The check found this ([`unsure_after`]).
-pub fn set_unsure_after(root: &Path, of: Vec<(u64, String)>) {
+/// The check found this ([`unsure_after`]), with the places already looked up.
+pub fn set_unsure_after(root: &Path, of: Vec<Unsure>) {
     builds().entry(key(root)).or_default().unsure_after = of;
 }
 
@@ -306,7 +318,11 @@ mod tests {
     fn a_build_that_needs_the_check_starts_over() {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
-        let log = vec![(0, "log".to_string())];
+        let log = vec![Unsure {
+            handler: 0,
+            name: "log".to_string(),
+            place: Some("eleventy.config.js:2:3".to_string()),
+        }];
         let calls = |of: u64| Calls {
             functions: BTreeSet::from([of]),
             lists: BTreeSet::new(),
