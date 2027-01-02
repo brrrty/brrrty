@@ -5522,6 +5522,81 @@ fn build_once(
         js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
+    // A feed's entries go through the same transforms as a written page (`renderTransforms`).
+    // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
+    // kept.
+    let entry_fn = |html: &str, page: &Value, base: &Value| -> Result<String, FeedError> {
+        if brrrty_js::traps::is_draft() {
+            return Ok(html.to_string());
+        }
+        let out = match page.get("outputPath") {
+            Value::String(s) => s.to_string(),
+            v if !v.js_truthy() => String::new(),
+            v => v.to_js_string(),
+        };
+        let extension = out.rsplit('.').next().unwrap_or("").to_string();
+        let map = opts
+            .config
+            .input_path_to_url
+            .then(|| shared_map.get())
+            .flatten();
+        run_transforms(
+            &opts.config,
+            bundles.as_deref(),
+            map,
+            html.to_string(),
+            &TransformPage {
+                page,
+                output_path: page.get("outputPath"),
+                base_href: base.clone(),
+            },
+            &extension,
+        )
+        .map_err(|f| {
+            if f.code == codes::FEED_UNSUPPORTED {
+                let input_path = match page.get("inputPath") {
+                    Value::String(s) => s.to_string(),
+                    _ => "(unknown input file)".to_string(),
+                };
+                FeedError::Unsupported {
+                    input_path,
+                    why: f.message,
+                }
+            } else {
+                FeedError::Failed(f.message)
+            }
+        })
+    };
+    let feed_entry_fn =
+        |html: &str, page: &Value, base: &str| entry_fn(html, page, &Value::String(base.into()));
+    let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
+        (!opts.config.js_transforms.is_empty()
+            || opts.config.js_posthtml.is_some()
+            || opts.config.id_attribute
+            || opts.config.input_path_to_url
+            || bundles.is_some())
+        .then_some(&feed_entry_fn);
+    let pipeline = Pipeline {
+        langs: &langs,
+        markdown,
+        highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
+        rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
+        js_markdown: opts.config.js_markdown.as_ref(),
+        entry_transforms,
+        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
+        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
+    };
+    let nested = crate::plugins::render::Nested {
+        pipeline: &pipeline,
+        root: &root,
+        engines: template_engines,
+        custom_extensions: &opts.config.custom_extensions,
+    };
+    // Open from here, not only while pages render: a computed or `permalink` text can call
+    // `renderFile` too.
+    // Open from here, not only while pages render: a computed or `permalink` text can call
+    // `renderFile` too.
+    let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let mut layouts = Layouts::new(
         &langs,
         template_engines,
@@ -7347,77 +7422,6 @@ fn build_once(
     }
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
-    // A feed's entries go through the same transforms as a written page (`renderTransforms`).
-    // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
-    // kept.
-    let entry_fn = |html: &str, page: &Value, base: &Value| -> Result<String, FeedError> {
-        if brrrty_js::traps::is_draft() {
-            return Ok(html.to_string());
-        }
-        let out = match page.get("outputPath") {
-            Value::String(s) => s.to_string(),
-            v if !v.js_truthy() => String::new(),
-            v => v.to_js_string(),
-        };
-        let extension = out.rsplit('.').next().unwrap_or("").to_string();
-        let map = opts
-            .config
-            .input_path_to_url
-            .then(|| shared_map.get())
-            .flatten();
-        run_transforms(
-            &opts.config,
-            bundles.as_deref(),
-            map,
-            html.to_string(),
-            &TransformPage {
-                page,
-                output_path: page.get("outputPath"),
-                base_href: base.clone(),
-            },
-            &extension,
-        )
-        .map_err(|f| {
-            if f.code == codes::FEED_UNSUPPORTED {
-                let input_path = match page.get("inputPath") {
-                    Value::String(s) => s.to_string(),
-                    _ => "(unknown input file)".to_string(),
-                };
-                FeedError::Unsupported {
-                    input_path,
-                    why: f.message,
-                }
-            } else {
-                FeedError::Failed(f.message)
-            }
-        })
-    };
-    let feed_entry_fn =
-        |html: &str, page: &Value, base: &str| entry_fn(html, page, &Value::String(base.into()));
-    let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
-        (!opts.config.js_transforms.is_empty()
-            || opts.config.js_posthtml.is_some()
-            || opts.config.id_attribute
-            || opts.config.input_path_to_url
-            || bundles.is_some())
-        .then_some(&feed_entry_fn);
-    let pipeline = Pipeline {
-        langs: &langs,
-        markdown,
-        highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
-        rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
-        js_markdown: opts.config.js_markdown.as_ref(),
-        entry_transforms,
-        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
-        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
-    };
-    let nested = crate::plugins::render::Nested {
-        pipeline: &pipeline,
-        root: &root,
-        engines: template_engines,
-        custom_extensions: &opts.config.custom_extensions,
-    };
-    let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let transforms_run = |html: &str, page: &Value, base: &Value| {
         entry_fn(html, page, base).map_err(|e| match e {
             FeedError::Failed(why) | FeedError::Unsupported { why, .. } => why,
