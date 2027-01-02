@@ -828,7 +828,8 @@ fn a_luxon_date_filter_is_called_once_per_distinct_date() {
     }
 }
 
-/// What a proven filter gives for the time now isn't remembered, whichever way the call goes.
+/// What a proven filter gives for the time now isn't remembered, whichever way the call goes: for a few
+/// milliseconds at most, and only where no order check has to see each call.
 #[test]
 fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
     if !has_node() {
@@ -865,7 +866,11 @@ fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
         // (A time of day is one of today: that text is read anew too.)
         for (f, most) in [(2, 90), (3, 61)] {
             let calls = calls_of(&out, f);
-            assert!((60..most).contains(&calls), "{calls} calls of #{f}\n{out}");
+            let least = if check { 60 } else { 1 };
+            assert!(
+                (least..most).contains(&calls),
+                "{calls} calls of #{f}\n{out}"
+            );
         }
     }
 }
@@ -877,11 +882,11 @@ fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
     if !has_node() {
         return;
     }
-    let more = r#"eleventyConfig.addFilter("ago", (date) => {
+    let more = r#"eleventyConfig.addFilter("ago", (date, n) => {
     const then = typeof date === "string" ? DateTime.fromISO(date) : DateTime.fromJSDate(date);
     return Math.floor((DateTime.now().ts - then.ts) / 1e14) + "!";
   });"#;
-    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 60) %}{{ \"now\" | day }} {{ page.date | ago }} {{ \"1970-01-02\" | ago }}\n{% endfor %}";
+    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 60) %}{{ \"now\" | day }} {{ page.date | ago(n) }} {{ \"1970-01-02\" | ago(n) }}\n{% endfor %}";
     let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
     for check in [true, false] {
         let mut c = command(t.path());
@@ -901,11 +906,91 @@ fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
         });
         // (The first few show that the function reads it.)
         let at_once = at_once.unwrap_or(0);
-        assert!(check || at_once >= 140, "{at_once} at once\n{out}");
-        for (f, least) in [(0, 60), (2, 120)] {
+        assert!(check || at_once >= 90, "{at_once} at once\n{out}");
+        for (f, least) in [(0, if check { 60 } else { 1 }), (2, 120)] {
             let calls = calls_of(&out, f);
             assert!(calls >= least, "{calls} calls of #{f}\n{out}");
         }
+    }
+}
+
+/// A header has today's date on every page. Without the order check, pages that ask for it within a few
+/// milliseconds get one answer; later ones get a new one.
+#[test]
+fn the_time_now_is_asked_for_once_every_few_milliseconds_without_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("today", (date) => (date === "now" ? new Date() : new Date(date)).getTime());
+  eleventyConfig.addFilter("wait", (n) => { const end = Date.now() + 60; while (Date.now() < end); return n; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "{% for n in range(0, 300) %}{{ \"now\" | today }}\n{% endfor %}{{ 1 | wait }}\n{{ \"now\" | today }}";
+    let t = site(config, &[("src/p.njk".into(), body.into())]);
+    for check in [true, false] {
+        let mut c = command(t.path());
+        c.env("BRRRTY_JS_PROOF_MS", "0");
+        if !check {
+            c.arg("--no-order-check");
+        }
+        let o = c.output().expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+        let times: Vec<u64> = (page.lines())
+            .filter(|l| l.len() > 1)
+            .map(|l| l.parse().unwrap())
+            .collect();
+        assert_eq!(times.len(), 301);
+        assert!(times.is_sorted(), "{times:?}");
+        assert!(times[300] - times[299] >= 50, "{times:?}");
+        let calls = calls_of(&out, 0);
+        assert!(
+            if check { calls >= 301 } else { calls < 150 },
+            "{calls} calls\n{out}"
+        );
+    }
+}
+
+/// The same with JavaScript's own `Date`. One that gives the time now only for some calls is still called
+/// once for each of the others.
+#[test]
+fn a_filter_that_reads_the_clock_without_luxon_is_answered_at_once_too() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("old", (date, n) => Math.floor((Date.now() - new Date(date).getTime()) / 1e14) + "!" + n);
+  eleventyConfig.addFilter("year", (date) => (date === "now" ? new Date() : new Date(date)).getFullYear());
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 200) %}{{ page.date | old(n) }} {{ \"1999-05-05\" | year }}\n{% endfor %}{{ \"now\" | year > 2000 }}";
+    let t = site(config, &[("src/p.njk".into(), body.into())]);
+    for check in [true, false] {
+        let mut c = command(t.path());
+        c.env("BRRRTY_JS_PROOF_MS", "0");
+        if !check {
+            c.arg("--no-order-check");
+        }
+        let o = c.output().expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+        let mut want: Vec<String> = (0..200).map(|n| format!("0!{n} 1999")).collect();
+        want.push("true".into());
+        assert_eq!(page.trim(), want.join("\n"));
+        let at_once = out.lines().find_map(|l| {
+            let n = l.strip_prefix("note: ")?;
+            let n = n.strip_suffix(" calls of proven functions were answered at once")?;
+            n.parse::<u32>().ok()
+        });
+        let at_once = at_once.unwrap_or(0);
+        assert!(check || at_once >= 180, "{at_once} at once\n{out}");
+        assert!(calls_of(&out, 0) >= 200, "{out}");
+        assert!(calls_of(&out, 1) < 10, "{out}");
     }
 }
 

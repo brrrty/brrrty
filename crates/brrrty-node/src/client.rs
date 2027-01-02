@@ -2394,6 +2394,9 @@ impl Worker {
             // (A proven function that uses Luxon may give the time now.)
             if timed || frame.head.get("unsettled").is_some() {
                 brrrty_js::functions::note_unsettled();
+                if timed && frame.head.get("unsettled").is_none() {
+                    brrrty_js::functions::note_timed();
+                }
             }
             if let Some(h) = frame.head.get("highlighted") {
                 let is = |key: &str| h.get(key).and_then(Json::as_bool) == Some(true);

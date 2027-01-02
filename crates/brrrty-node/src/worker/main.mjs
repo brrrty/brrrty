@@ -6240,6 +6240,7 @@ PatchedDate.now = function now() {
 Object.defineProperty(OriginalDate.prototype, "constructor", { value: PatchedDate, writable: true, configurable: true, enumerable: false });
 globalThis.Date = PatchedDate;
 if (isNative(OriginalDate)) ownBuiltIns.add(PatchedDate);
+if (isNative(originalNow)) ownBuiltIns.add(PatchedDate.now);
 // `structuredClone` throws on a Proxy, and templates read data through views: clone the
 // value the view stands for. A view nested inside another value is unwrapped on a retry,
 // through every container structuredClone itself walks: lists (holes kept), Maps, Sets and
