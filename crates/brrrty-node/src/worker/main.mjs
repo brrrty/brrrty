@@ -13874,7 +13874,7 @@ function finishRequest(req, run, reply) {
 }
 
 recordImageBuiltIns();
-notePrototypes();
+noteBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.
