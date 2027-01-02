@@ -338,17 +338,18 @@ const luxons = new Map();
 const LUXON_SETTINGS = ["now", "defaultZone", "defaultLocale", "defaultNumberingSystem", "defaultOutputCalendar", "defaultWeekSettings", "twoDigitCutoffYear", "throwOnInvalid"];
 const LUXON_FILE = /[\\/]node_modules[\\/]luxon[\\/]/;
 
-// What the module `DateTime` is from exports, if that is the site's Luxon.
+// What the module `DateTime` is from exports (`made`) and its `file`, if that is the site's Luxon.
 function luxonOf(DateTime) {
   const isIt = (made) => made !== null && typeof made === "object" && !utilTypes.isProxy(made) && made.DateTime === DateTime;
-  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return loaded.exports;
+  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return { made: loaded.exports, file };
   // One that was imported. (Node before 22.12 has no way to ask for it here.)
   const require = createRequire(path.join(root, "brrrty-resolve.js"));
   const main = require.resolve("luxon");
   const dir = main.slice(0, main.search(LUXON_FILE)) + LUXON_FILE.exec(main)[0];
   const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  const made = createRequire(main)(path.join(dir, exports["."].import));
-  return isIt(made) ? made : undefined;
+  const file = path.join(dir, exports["."].import);
+  const made = createRequire(main)(file);
+  return isIt(made) ? { made, file } : undefined;
 }
 
 // The members of the class `made`, or null when one isn't from the class's own text.
@@ -379,8 +380,9 @@ const sameSettings = ({ Settings, settings }) => LUXON_SETTINGS.every((key, i) =
 const namesSettings = () => [...scriptTexts.values(), ...[...scriptsRead.values()].map((s) => s?.text)].some((text) => typeof text === "string" && /\bSettings\b/.test(text) && text.includes("luxon"));
 
 function readLuxon(DateTime) {
-  const made = luxonOf(DateTime);
-  if (made === undefined) return null;
+  const found = luxonOf(DateTime);
+  if (found === undefined) return null;
+  const { made, file } = found;
   const { Settings } = made;
   // One that reads another clock.
   if (!/^\(\)\s*=>\s*Date\.now\(\)$/.test(Function.prototype.toString.call(Settings.now))) return null;
@@ -391,7 +393,7 @@ function readLuxon(DateTime) {
     if (own === null) return null;
     members.push(...own);
   }
-  const luxon = { Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
+  const luxon = { file, Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
   return sameSettings(luxon) ? luxon : null;
 }
 
@@ -465,6 +467,27 @@ function luxonChanged(all) {
   return null;
 }
 
+// What each Luxon a proof relies on goes by, as a text: its code and its settings. Null where that isn't
+// known, or has changed since the proof.
+function luxonText() {
+  if (luxonChanged(true) !== null) return null;
+  const all = [];
+  for (const luxon of luxons.values()) {
+    if (luxon === null) continue;
+    // Its builds are one file each. Its sources, which older ones import, are many.
+    if (!/[\\/]luxon[\\/]build[\\/]/.test(luxon.file)) return null;
+    const settings = luxon.settings.map((v) => {
+      if (typeof v === "function") return "function";
+      if (v === null || typeof v !== "object") return primitiveText(v);
+      if (["system", "iana", "fixed"].includes(v.type)) return `zone ${v.type} ${v.name}`;
+      return Object.getPrototypeOf(v) === Object.prototype ? JSON.stringify(v) : null;
+    });
+    if (settings.includes(null)) return null;
+    all.push([nodeCrypto.createHash("sha256").update(fs.readFileSync(luxon.file)).digest("hex"), settings]);
+  }
+  return JSON.stringify(all);
+}
+
 // Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
 // do, where later ones give no value. Found out the first time it matters.
 let uninitializedReadsAsUndefined;
@@ -509,6 +532,7 @@ function helpersAround(fn, names, inside = undefined) {
       }
       if (held.has(name) && isLuxon(value, uses, how)) {
         helpers.usesLuxon = true;
+        helpers.holds.push([name, "Luxon"]);
         continue;
       }
       if (typeof value === "function") {

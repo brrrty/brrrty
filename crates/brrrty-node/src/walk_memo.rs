@@ -115,8 +115,8 @@ pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
 }
 
 /// The folders Brrrty keeps in the user's cache folder, in `brrrty/`. A build may write any of
-/// them, so `serve` takes no change in one for an edit. `cache_tests` in `serve.rs` lists each.
-pub const CACHE_FOLDERS: [&str; 6] = [
+/// them, so `serve` takes no change in one for an edit. `cache_tests` in `serve.rs` lists each of them.
+pub const CACHE_FOLDERS: &[&str] = &[
     "node-compile-cache",
     "parse-memo",
     "walk-memo",

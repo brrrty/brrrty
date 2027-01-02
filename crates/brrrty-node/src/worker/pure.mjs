@@ -954,9 +954,11 @@ const dateSafe = new WeakSet();
 // proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
 const readsOnly = new WeakSet();
 
-// Of each function of `pureCache` that is proven, and keeps no files and doesn't use Luxon: it and its
-// helpers, each with what the names around it hold (`holds` of `helpersAround`).
+// Of each function of `pureCache` that is proven and keeps no files: it and its helpers, each with what the names around it hold (`holds` of `helpersAround`).
 const provenParts = new WeakMap();
+
+// What the Luxon that the proven functions use goes by (`luxonText` of outer.mjs, which main.mjs puts here).
+let luxonPrint = () => null;
 
 // The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
 const mayReadClock = new WeakSet();
@@ -1057,7 +1059,7 @@ function isPureFunction(fn, prove = false) {
         pureCache.set(fn, known);
         return known;
       }
-      if (known && !group.usesLuxon) provenParts.set(fn, parts);
+      if (known) provenParts.set(fn, parts);
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
@@ -1101,10 +1103,13 @@ function printOf(fn) {
     if (tokens === null || hidesBuiltIn(one, new Set(tokens.filter((t) => t.t === "id" && t.v in globalThis).map((t) => t.v)))) return null;
     print.push([text, holds.map(([name, held]) => [name, typeof held === "function" ? at.get(held) : held])]);
   }
+  // (`mayReadClock`: it uses Luxon. What a call gives that did read the clock isn't kept.)
+  const luxon = mayReadClock.has(fn) ? luxonPrint() : "";
+  if (luxon === null) return null;
   // The answers may be for a `Date`, which has methods that go by the zone.
   timeZoneCounts = true;
   const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
-  return JSON.stringify([print, process.versions, process.arch, process.execArgv, process.env.NODE_OPTIONS, process.env.NODE_ICU_DATA, process.env.TZ, locale, timeZone]);
+  return JSON.stringify([print, luxon, process.versions, process.arch, process.execArgv, process.env.NODE_OPTIONS, process.env.NODE_ICU_DATA, process.env.TZ, locale, timeZone]);
 }
 
 // `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.

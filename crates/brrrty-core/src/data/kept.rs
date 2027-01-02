@@ -247,7 +247,7 @@ impl KeptCalls {
         let live = since.used.len() + learned;
         crate::trace::note(|| {
             let used = since.used.len();
-            format!("{used} calls were answered from the builds before, and {learned} are kept")
+            format!("{used} calls were answered from the builds before, and {learned} are new")
         });
         if learned == 0 || live < LEAST {
             return None;
