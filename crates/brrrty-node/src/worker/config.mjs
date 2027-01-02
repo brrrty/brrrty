@@ -1579,7 +1579,11 @@ function configRecorder() {
   // `UserConfig`, so they do.
   const addedLate = [];
   const unsupported = [];
-  const ignores = new Set();
+  // 11ty's `UserConfig` starts both with these; 1.x has its own `ignores` entry and nothing to watch.
+  const old = eleventyMajor() < 2;
+  const nodeModules = old ? "node_modules/**" : "**/node_modules/**";
+  const defaultIgnores = old ? [nodeModules] : [nodeModules, ".git/**"];
+  const ignores = new Set(defaultIgnores);
   const notedAt = (method) => unsupported.push({ method, at: configPlace() });
   const methods = {};
   // The calls the config and its plugins made, for 11ty's own `UserConfig` (see `realConfig`).
@@ -3597,7 +3601,7 @@ function configRecorder() {
     get layouts() { return layoutsDir(); },
     get output() { return norm(dirValue("output") ?? "_site"); },
   };
-  const watchIgnores = new Set();
+  const watchIgnores = new Set(old ? [] : defaultIgnores);
   // Serverless-only in 11ty (front-matter keys kept in the data cascade); a build ignores it.
   const dataFilterSelectors = new Set();
   // 11ty 3.1.8's I18n plugin, run for what it sets up in the config: the `page.lang` computed
@@ -3764,6 +3768,8 @@ function configRecorder() {
       }
       await linkerReads(Object.values(values.globalData || {}));
       values.ignores = [...ignores];
+      // Without the entry, 11ty reads templates in `node_modules` folders.
+      values.walkNodeModules = !ignores.has(nodeModules);
       const won = filterWinners(uniquePlugins() ? [RENDER_TRANSFORMS, ...functions] : functions);
       markLosers(functions, won);
       // The plugin filters Brrrty runs that the config's own replaced, by engine.

@@ -272,6 +272,9 @@ pub struct ConfigOptions {
     pub passthrough: Vec<PassthroughEntry>,
     /// `ignores.add` globs, relative to the root as 11ty reads them.
     pub ignores: Vec<String>,
+    /// The JS config deleted 11ty's `node_modules` entry from `ignores`, so templates in those
+    /// folders are read unless something else ignores them.
+    pub walk_node_modules: bool,
     /// `setUseGitIgnore`, when the config calls it: whether `.gitignore` ignores files.
     pub use_gitignore: Option<bool>,
     /// `addGlobalData` values by name as given: `a.b` sets `b` inside `a`.
