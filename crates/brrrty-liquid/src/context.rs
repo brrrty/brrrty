@@ -257,6 +257,9 @@ pub(crate) struct Context<'a> {
     pub scopes: Vec<HashMap<String, Val>>,
     /// The render's data: LiquidJS's `environments`.
     pub data: &'a Value,
+    /// The data of the whole render, where 11ty gives LiquidJS `globals` from it (see
+    /// [`crate::Engine::set_eleventy_globals`]). A `{% render %}` partial keeps these.
+    pub globals: Option<&'a Value>,
     /// What `increment` and `decrement` wrote into the data. LiquidJS
     /// writes into the data object itself; this keeps the caller's data
     /// unchanged.
@@ -290,6 +293,7 @@ impl<'a> Context<'a> {
         Context {
             scopes: vec![HashMap::new()],
             data,
+            globals: None,
             env: IndexMap::new(),
             cycles: HashMap::new(),
             blocks: HashMap::new(),
@@ -306,8 +310,9 @@ impl<'a> Context<'a> {
     }
 
     /// A variable, as LiquidJS's `findScope` and `readProperty` find it:
-    /// the innermost scope that has the key, then the data, then the empty
-    /// `globals` object, whose `size` is 0.
+    /// the innermost scope that has the key, then the data, then the
+    /// `globals` object: 11ty 4's names from the data, else empty, with a
+    /// `size` of 0.
     pub fn variable(&self, key: &Value) -> Val {
         let k = key.to_js_string();
         // LiquidJS calls a function it reads, with the scope as `this`.
@@ -323,7 +328,7 @@ impl<'a> Context<'a> {
                 return call(v.clone());
             }
         }
-        if let Some(v) = self.data_get(&k) {
+        if let Some(v) = self.data_get(&k).or_else(|| self.global(&k)) {
             // A marker for data Brrrty doesn't have yet counts as undefined.
             if matches!(v, Value::Undefined) {
                 self.undefined.borrow_mut().insert(k);
@@ -338,6 +343,27 @@ impl<'a> Context<'a> {
             return Val::number(0.0);
         }
         Val::undefined()
+    }
+
+    /// `key` in the `globals` 11ty 4 gives LiquidJS.
+    fn global(&self, key: &str) -> Option<Value> {
+        let data = self.globals?;
+        match key {
+            "page" | "eleventy" | "buildawesome" | "collections" => {
+                brrrty_js::traps::get_top(data, key)
+            }
+            _ => None,
+        }
+    }
+
+    /// `page` or `eleventy` as 11ty 4 gives a filter or shortcode where the data has none: what
+    /// the template reads by that name, from a scope or the `globals`.
+    pub fn seen_with_globals(&self, key: &str) -> Option<Value> {
+        self.globals?;
+        match self.scopes.iter().rev().find_map(|s| s.get(key)) {
+            Some(v) => Some(v.to_value()),
+            None => self.global(key),
+        }
     }
 
     /// An own property of the data, after `increment` and `decrement`.

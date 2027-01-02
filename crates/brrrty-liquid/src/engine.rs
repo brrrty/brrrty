@@ -172,6 +172,9 @@ pub struct Engine {
     pub(crate) default_zone: Option<(String, &'static brrrty_js::tz::Zone)>,
     /// LiquidJS's `jsTruthy` option: conditions take what JavaScript takes as true.
     pub(crate) js_truthy: bool,
+    /// LiquidJS's `globals` holds the data's `page`, `eleventy`, `buildawesome` and
+    /// `collections`, as 11ty 4 sets it.
+    pub(crate) eleventy_globals: bool,
     /// What the `*_exp` filters take as true, by LiquidJS version.
     pub(crate) exp_truthiness: ExpTruthiness,
     /// `first` and `last` give nothing for anything but an array.
@@ -206,6 +209,7 @@ impl Engine {
             timezone_offset: None,
             default_zone: None,
             js_truthy: false,
+            eleventy_globals: false,
             exp_truthiness: ExpTruthiness::default(),
             first_last_need_an_array: false,
             truncation: Truncation::default(),
@@ -236,6 +240,12 @@ impl Engine {
     /// `null` and `undefined`.
     pub fn set_js_truthy(&mut self, on: bool) {
         self.js_truthy = on;
+    }
+
+    /// Gives each render LiquidJS `globals` of the data's `page`, `eleventy`, `buildawesome`
+    /// and `collections`, which a `{% render %}` partial reads.
+    pub fn set_eleventy_globals(&mut self, on: bool) {
+        self.eleventy_globals = on;
     }
 
     /// Sets which LiquidJS version's rule the `*_exp` filters follow. Unset, it is that of

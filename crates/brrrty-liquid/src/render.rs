@@ -110,6 +110,7 @@ impl<'a> Renderer<'a> {
             ctx: {
                 let mut ctx = Context::new(data);
                 ctx.environments_lack = Some(lacks.into());
+                ctx.globals = engine.eleventy_globals.then_some(data);
                 ctx
             },
             partials: HashMap::new(),
@@ -345,8 +346,13 @@ impl<'a> Renderer<'a> {
     /// `eleventy`.
     pub fn filter_ctx(&self) -> FilterCtx {
         let mut ctx = FilterCtx::new(self.tz());
-        ctx.page = self.ctx.data_get("page");
-        ctx.eleventy = self.ctx.data_get("eleventy");
+        let get = |key| {
+            self.ctx
+                .data_get(key)
+                .or_else(|| self.ctx.seen_with_globals(key))
+        };
+        ctx.page = get("page");
+        ctx.eleventy = get("eleventy");
         ctx
     }
 

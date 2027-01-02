@@ -14,7 +14,7 @@
 //!   `with value` sets a variable named after the file as written. Stored
 //!   blocks don't reach the partial, and its own don't reach the caller.
 //! - **`render`** renders the partial in a new context: no caller
-//!   variables, no data, fresh `cycle` and `increment` state. Arguments,
+//!   variables, no data (but for 11ty 4's `globals`), fresh `cycle` and `increment` state. Arguments,
 //!   `with value as alias` and `for list as alias` are all it sees.
 //!   `assign` in the partial stays inside it.
 //!
@@ -245,6 +245,7 @@ pub(super) fn render(r: &mut Renderer<'_>, rn: &Render, out: &mut String) -> R<(
 
     let mut child = Context::new(empty_data());
     child.scopes[0] = scope;
+    child.globals = r.ctx.globals;
     child.written = r.ctx.written;
     let parent = std::mem::replace(&mut r.ctx, child);
     let result = render_in_child(r, &name, looped, out);
