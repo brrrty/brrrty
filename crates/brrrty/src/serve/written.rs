@@ -135,7 +135,11 @@ impl Written {
     }
 }
 
+/// The SHA-256 of a file; `None` for what isn't one by now, as reading a pipe may wait forever.
 fn hash_of(file: &Path) -> Option<String> {
+    if !fs::metadata(file).ok()?.is_file() {
+        return None;
+    }
     let mut hasher = Sha256::new();
     let mut file = io::BufReader::with_capacity(1 << 16, fs::File::open(file).ok()?);
     loop {

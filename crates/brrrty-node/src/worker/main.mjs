@@ -977,18 +977,24 @@ function noteWrites(log) {
       return [];
     }
   };
+  // The `stat` of a path to note: a file or a folder, else `null`. What is neither (a terminal, a
+  // pipe) can't be an edit, and reading it may wait forever. All that is noted or read passes here.
+  const notable = (file) => {
+    try {
+      const now = statFollowed(file, { bigint: true });
+      return now.isFile() || now.isDirectory() ? now : null;
+    } catch {
+      return null;
+    }
+  };
   // The paths noted before their first write here. Only the first counts.
   const seen = new Set();
   const before = (file) => {
     if (seen.has(file)) return;
     seen.add(file);
-    let folder;
-    try {
-      folder = statFollowed(file).isDirectory();
-    } catch {
-      return;
-    }
-    if (folder) return note(["before", file]);
+    const was = notable(file);
+    if (was === null) return;
+    if (was.isDirectory()) return note(["before", file]);
     try {
       const bytes = readFileRaw(file);
       note(["before", file, String(bytes.length), sha256(bytes)]);
@@ -998,12 +1004,10 @@ function noteWrites(log) {
     }
   };
   const written = (file) => {
-    try {
-      const now = statFollowed(file, { bigint: true });
-      note(now.isDirectory() ? ["folder", file] : ["file", file, String(now.mtimeNs), String(now.size)]);
-    } catch {
-      // It is gone again.
-    }
+    const now = notable(file);
+    // It may be gone again.
+    if (now === null) return;
+    note(now.isDirectory() ? ["folder", file] : ["file", file, String(now.mtimeNs), String(now.size)]);
   };
   // Each looks before the call and gives what notes it after one that went well.
   const at = (i) => (args) => {
