@@ -19,7 +19,7 @@ fn engine() -> Engine {
     let mut e = Engine::new(EngineOptions::default());
     e.register_raw_block(
         "hl",
-        Arc::new(|args: &str, body: &str| {
+        Arc::new(|_, args: &str, body: &str| {
             if args == "fail" {
                 return Err(TagError {
                     kind: ErrorKind::Unsupported,

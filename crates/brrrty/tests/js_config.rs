@@ -13018,6 +13018,49 @@ fn syntaxhighlight_2_is_highlighted_as_plugin_2_does() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// 2.0's Liquid tag writes an empty block, as 11ty does, so the build says where code was
+/// left out: once for each tag, in a page, a layout or an include. A tag with no code says
+/// nothing.
+#[test]
+fn syntaxhighlight_2_warns_when_its_liquid_tag_drops_code() {
+    if !has_node() {
+        return;
+    }
+    let tag = "{% highlight js %}\nvar a;\n{% endhighlight %}\n";
+    let page = format!("---\nlayout: base.liquid\n---\ntext\n{tag}{{% include 'part' %}}\n");
+    let layout = format!("---\ntitle: x\n---\n{{{{ content }}}}\n{tag}");
+    let markdown = format!("---\nlayout: base.liquid\n---\n\n{tag}");
+    let (t, o) = build_highlight(
+        "2.0.3",
+        &highlight_config(r#"{ templateFormats: ["liquid", "md"] }"#),
+        &[
+            ("src/page.liquid", &page),
+            ("src/other.md", &markdown),
+            (
+                "src/empty.liquid",
+                "{% highlight js %}\n \n{% endhighlight %}\n{% highlight css %}{% endhighlight %}\n",
+            ),
+            ("src/_includes/base.liquid", &layout),
+            ("src/_includes/part.liquid", tag),
+        ],
+    );
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert_eq!(said.matches("syntax-highlight-empty").count(), 4, "{said}");
+    for at in [
+        "src/page.liquid:5:",
+        "src/other.md:5:",
+        "src/_includes/base.liquid:5:",
+        "src/_includes/part.liquid:1:",
+    ] {
+        assert!(said.contains(at), "{at}\n{said}");
+    }
+    assert!(said.contains("3.2.2"), "{said}");
+    assert!(!said.contains("src/empty.liquid"), "{said}");
+    let written = fs::read_to_string(t.path().join("_site/page/index.html")).unwrap();
+    assert!(!written.contains("var"), "{written}");
+}
+
 /// 2.x has no `diff-` languages and no `njk` alias, so real 11ty fails on one.
 #[test]
 fn syntaxhighlight_2_throws_on_diff_prefixes_and_njk() {
