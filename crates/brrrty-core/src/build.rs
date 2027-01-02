@@ -49,7 +49,7 @@ use crate::problem::{Problem, Severity, codes};
 use crate::random::{Drawn, PageGuard};
 use crate::render::{
     DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
-    names_js, override_engines,
+    names_js, override_engines, override_extension,
 };
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::scan::ITEM;
@@ -676,6 +676,9 @@ struct JsTemplate {
 enum Pre {
     Markdown,
     Html,
+    /// A page of a built-in format whose front matter `templateEngineOverride` names the
+    /// extension.
+    Override,
 }
 
 /// The filters 11ty's plugins add for every template language: the RSS
@@ -1025,9 +1028,12 @@ fn load_js_templates(
     let mut names = names;
     for rel in templates {
         let shown = input_rel.join(rel);
-        // A Markdown page under a custom `markdownTemplateEngine`: its body is the
-        // extension's source.
-        if let Some((ext, kind)) = pre_extension(config, rel) {
+        // A page whose body is an extension's source: its override names one, or it is a
+        // Markdown or HTML page under a custom `markdownTemplateEngine`.
+        let overridden = front_override(config, layouts.front_js(), &input.join(rel), rel)
+            .filter(|_| !virtuals.contains_key(rel))
+            .map(|ext| (ext, Pre::Override));
+        if let Some((ext, kind)) = overridden.or_else(|| pre_extension(config, rel)) {
             let r = match load_custom_page(
                 js,
                 layouts.front_js(),
@@ -1242,6 +1248,32 @@ fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
     let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, file).ok()?;
     layout_name(&front)
+}
+
+/// The custom extension that the front matter `templateEngineOverride` of the page at `rel`
+/// (the file `full`) names, when it is a page of a built-in format: it loads in Node before
+/// the data cascade runs.
+fn front_override<'a>(
+    config: &'a crate::options::ConfigOptions,
+    front_js: &FrontJs,
+    full: &Path,
+    rel: &Path,
+) -> Option<&'a str> {
+    if config.custom_extensions.is_empty()
+        || config.custom_extension(rel).is_some()
+        || is_js_template(rel)
+    {
+        return None;
+    }
+    let text = fs::read_to_string(full).ok()?;
+    if !text.contains("templateEngineOverride") {
+        return None;
+    }
+    let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, full).ok()?;
+    let over = front.get("templateEngineOverride")?;
+    let (i, _) = override_extension(over, &config.custom_extensions)?;
+    let c = &config.custom_extensions[i];
+    c.reads_text.then_some(c.name.as_str())
 }
 
 /// The custom extension that renders the Markdown or HTML page at `rel` first, when
@@ -2201,13 +2233,39 @@ fn load_page_inner(
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let over = data.get("templateEngineOverride");
+    let mut over = data.get("templateEngineOverride");
+    // An override that names an `addExtension` format: its engines, unless it names the
+    // page's own, which changes nothing.
+    let mut by_extension = None;
+    if let Some(o) = over
+        && let Some((i, markdown)) = override_extension(o, shared.custom_extensions)
+    {
+        by_extension = extension_override(
+            shared,
+            &shared.custom_extensions[i],
+            markdown,
+            &data,
+            rel,
+            js.map(|t| t.id),
+            pre,
+            virt.is_some(),
+        )
+        .map_err(|p| {
+            at(
+                p.with_path(&shown),
+                key_line(&text, "templateEngineOverride"),
+            )
+        })?;
+        if by_extension.is_none() {
+            over = None;
+        }
+    }
     let js_import = over.is_some_and(names_js);
     let loaded_in_node = js.is_some();
     // With an override 11ty renders a custom extension's file as the text it is, with the
     // override's engine: the extension's `compile` never runs.
     let custom = js.and_then(|_| custom_of(shared, rel));
-    let custom_text = match (custom, over) {
+    let custom_text = match (custom, over.filter(|_| by_extension.is_none())) {
         (Some(c), Some(over)) => {
             check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
             Some(
@@ -2241,6 +2299,9 @@ fn load_page_inner(
     let own_name = || custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone());
     let mut js_text = None;
     let (mut engines, syntax, js_data_engine) = match (js, over) {
+        _ if let Some((engines, syntax)) = by_extension => {
+            (engines, syntax, Some(DataEngine::raw()))
+        }
         (Some(t), Some(over)) => {
             let o = js_override(t.id, t.own_text, over, shared.template_engines)
                 .map_err(over_problem)?;
@@ -3392,6 +3453,93 @@ fn with_render_data(data: &Data) -> Data {
     }
     out.insert("eleventyComputed".into(), Value::Object(Arc::new(computed)));
     out
+}
+
+/// The engines and `page.templateSyntax` of a page whose `templateEngineOverride` names the
+/// `addExtension` format `c`, with `md` too when `markdown`: its `compile` makes the text, as
+/// 11ty's. `None` when that is the page's own extension and no `md`, so the override changes
+/// nothing. `own` is the page's template in Node, `pre` the source loaded for a built-in
+/// format.
+#[allow(clippy::too_many_arguments)]
+fn extension_override(
+    shared: &Shared<'_>,
+    c: &crate::options::CustomExtension,
+    markdown: bool,
+    data: &Data,
+    rel: &Path,
+    own: Option<brrrty_js::runtime::TemplateId>,
+    pre: Option<(brrrty_js::runtime::TemplateId, Pre)>,
+    is_virtual: bool,
+) -> Result<Option<(Engines, String)>, Problem> {
+    let refuse = |why: String| {
+        Err(Problem::error(
+            codes::TEMPLATE_ENGINE_UNSUPPORTED,
+            format!(
+                "`templateEngineOverride` names the `.{}` extension, but {why}, which Brrrty doesn't follow yet",
+                c.name
+            ),
+        )
+        .with_help("Remove `templateEngineOverride` from this page's data."))
+    };
+    if is_virtual {
+        return refuse("this is a virtual template".to_string());
+    }
+    if !c.reads_text {
+        return refuse("it is an alias of `11ty.js` or imports its files".to_string());
+    }
+    if !c.use_layouts && data.get("layout").is_some_and(Value::js_truthy) {
+        return refuse("it has `useLayouts: false` and the page has a layout".to_string());
+    }
+    if c.output != page_output_ext(shared, rel) {
+        return refuse("its `outputFileExtension` is not the page's".to_string());
+    }
+    let mut computed = Vec::new();
+    for key in ["eleventyComputed", "renderData"] {
+        if let Some(v) = data.get(key)
+            && (key == "eleventyComputed"
+                || renders_render_data(&shared.global, data.contains_key("pagination")))
+        {
+            template_strings(key, v, None, &mut computed);
+        }
+    }
+    if let Some((key, _, _)) = computed.first() {
+        return refuse(format!("the page has a computed string (`{key}`)"));
+    }
+    let own_extension = custom_of(shared, rel).map(|own| own.name.as_str());
+    if own_extension == Some(c.name.as_str()) && !markdown {
+        return Ok(None);
+    }
+    // 11ty renders a permalink with whichever engine the template has by then.
+    if matches!(
+        data.get("permalink"),
+        Some(Value::String(_) | Value::Array(_) | Value::Object(_))
+    ) {
+        return refuse("the page has a `permalink` string".to_string());
+    }
+    let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
+    if shared.preprocessors.is_some_and(|p| {
+        p.entries
+            .iter()
+            .any(|(_, exts)| exts.iter().any(|e| e == "*" || input_name.ends_with(e)))
+    }) {
+        return refuse("a preprocessor runs on the page".to_string());
+    }
+    let id = match (own_extension, own, pre) {
+        (Some(own_name), Some(id), _) if own_name == c.name => id,
+        (None, None, Some((id, Pre::Override))) => id,
+        (None, None, _) => {
+            return refuse("it is not in the page's own front matter".to_string());
+        }
+        _ => return refuse("the page has an engine of its own".to_string()),
+    };
+    Ok(Some(if markdown {
+        (
+            Engines::MarkdownJs(id),
+            format!("{},md", c.name.to_lowercase()),
+        )
+    } else {
+        (Engines::HtmlJs(id), c.name.to_lowercase())
+    }))
 }
 
 /// What Brrrty can't follow of a `templateEngineOverride` on a file of the custom extension `c`.
@@ -5811,7 +5959,11 @@ fn build_once(
                 discovery
                     .templates
                     .iter()
-                    .filter(|t| pre_extension(&opts.config, t).is_some())
+                    .filter(|t| {
+                        pre_extension(&opts.config, t).is_some()
+                            || front_override(&opts.config, layouts.front_js(), &input.join(t), t)
+                                .is_some()
+                    })
                     .cloned(),
             )
             .chain(virtual_pages.cloned())
