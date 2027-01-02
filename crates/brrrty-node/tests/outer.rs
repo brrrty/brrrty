@@ -1,5 +1,6 @@
-//! Which names around a function the worker takes for constants (`worker/outer.mjs`): only a `const`
-//! that holds a primitive value, and only the one the function's name means where it is written.
+//! Which names around a function the worker takes for constants (`worker/outer.mjs`): only a `const`, or
+//! a `let` that gets no other value any more, that holds a primitive value, and only the one the
+//! function's name means where it is written.
 
 use std::process::Command;
 
@@ -49,8 +50,62 @@ const CASES: &[(&str, bool)] = &[
         "const x = 'a'; { let x = 'b'; x; } out((u) => u + x);",
         true,
     ),
+    // a `let` that only the code it is declared in gives a value: that code is over
+    ("let x = 'a'; out((u) => u + x);", true),
+    ("let x = 0; x = 2; x++; out((u) => u + x);", true),
+    (
+        "function f(c) { let x = 0; try { for (const t of [1, 3]) if (t > x) x = t; } catch {} c((u) => u + x); } f(out);",
+        true,
+    ),
+    (
+        "let x = 0; function f() { let y = 1; y = 2; return y; } x = f(); out((u) => u + x);",
+        true,
+    ),
+    ("for (let x = 0; x < 1; x++) out((u) => u + x);", true),
+    ("const x = 'a'; { let x = 'b'; out((u) => u + x); }", true),
+    (
+        "const x = 'a'; switch (1) { case 1: let x = 'b'; out((u) => u + x); }",
+        true,
+    ),
+    // one that other code may give another value later
+    (
+        "let x = 0; function f() { x = 1; } out((u) => u + x);",
+        false,
+    ),
+    ("let x = 0; const f = () => x++; out((u) => u + x);", false),
+    (
+        "let x = 0; const f = (o) => { ({ a: [x] } = o); }; out((u) => u + x);",
+        false,
+    ),
+    (
+        "let x = 0; const f = (o) => { for (x of o); }; out((u) => u + x);",
+        false,
+    ),
+    (
+        "let x = 0; const f = (a = (x = 1)) => a; out((u) => u + x);",
+        false,
+    ),
+    (
+        "let x = 0; class A { b = (x = 1); } out((u) => u + x);",
+        false,
+    ),
+    (
+        "async function f(c) { let x = 0; c((u) => u + x); await null; x = 1; } f(out);",
+        false,
+    ),
+    (
+        "function* f(c) { let x = 0; c((u) => u + x); yield; x = 1; } f(out).next();",
+        false,
+    ),
+    (
+        "let x = 0; const f = (c) => eval(c); out((u) => u + x);",
+        false,
+    ),
+    (
+        "import 'node:fs'; let x = 0; out((u) => u + x); await null; x = 1;",
+        false,
+    ),
     // not a `const`
-    ("let x = 'a'; out((u) => u + x);", false),
     ("var x = 'a'; out((u) => u + x);", false),
     ("function f(x) { return (u) => u + x; } out(f('a'));", false),
     (
@@ -59,18 +114,12 @@ const CASES: &[(&str, bool)] = &[
     ),
     ("function x() {} x = 'a'; out((u) => u + x);", false),
     ("try { throw 'a'; } catch (x) { out((u) => u + x); }", false),
-    ("for (let x = 0; x < 1; x++) out((u) => u + x);", false),
-    ("const x = 'a'; { let x = 'b'; out((u) => u + x); }", false),
     (
         "const x = 'a'; function f(x) { return (u) => u + x; } out(f('b'));",
         false,
     ),
     (
         "const x = 'a'; function f() { if (true) { var x = 'b'; } return (u) => u + x; } out(f());",
-        false,
-    ),
-    (
-        "const x = 'a'; switch (1) { case 1: let x = 'b'; out((u) => u + x); }",
         false,
     ),
     (
@@ -204,12 +253,17 @@ const UNDEFINED: &[(&str, bool, bool)] = &[
         false,
         false,
     ),
-    // not a `const`
-    ("let x; out((u) => u + x);", false, false),
+    // a `let`, which has its value too
+    ("let x; out((u) => u + x);", true, false),
+    (
+        "try { out((u) => u + x); null.a; let x; } catch {}",
+        false,
+        false,
+    ),
 ];
 
 #[test]
-fn only_a_const_that_holds_a_primitive_is_a_constant() {
+fn only_a_settled_name_that_holds_a_primitive_is_a_constant() {
     let Ok(version) = Command::new("node").arg("--version").output() else {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         return;
