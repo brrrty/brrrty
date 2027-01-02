@@ -62,6 +62,8 @@ impl Site {
     }
 
     fn run(&self, env: &[(&str, &str)]) -> Output {
+        // A file written just before a build ends the record it makes: it may have been read before.
+        std::thread::sleep(std::time::Duration::from_millis(40));
         Command::new(env!("CARGO_BIN_EXE_brrrty"))
             .current_dir(self.dir.path())
             .arg("build")
