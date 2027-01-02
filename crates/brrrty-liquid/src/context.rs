@@ -250,6 +250,55 @@ pub fn json(v: &Value) -> Option<String> {
     })
 }
 
+/// LiquidJS's `globals` as 11ty 4 fills them from the data of the whole render (see
+/// [`crate::Engine::set_eleventy_globals`]). Every context of one render shares them, and with
+/// them what was looked up and is missing: a `{% render %}` partial's own context is dropped, and
+/// this must reach the render's result from there.
+#[derive(Clone)]
+pub(crate) struct Globals<'a> {
+    data: &'a Value,
+    missing: std::rc::Rc<RefCell<BTreeSet<String>>>,
+}
+
+impl<'a> Globals<'a> {
+    pub fn new(data: &'a Value) -> Globals<'a> {
+        Globals {
+            data,
+            missing: Default::default(),
+        }
+    }
+
+    /// A template's lookup of `key`. One of 11ty's names that the data doesn't have, or has only a
+    /// marker for, is noted as missing.
+    fn read(&self, key: &str) -> Option<Value> {
+        if !Self::has(key) {
+            return None;
+        }
+        let found = self.peek(key);
+        if matches!(found, None | Some(Value::Undefined)) {
+            self.missing.borrow_mut().insert(key.to_string());
+        }
+        found
+    }
+
+    /// `key` for what no template asked for, so nothing is noted.
+    fn peek(&self, key: &str) -> Option<Value> {
+        if !Self::has(key) {
+            return None;
+        }
+        brrrty_js::traps::get_top(self.data, key)
+    }
+
+    fn has(key: &str) -> bool {
+        matches!(key, "page" | "eleventy" | "buildawesome" | "collections")
+    }
+
+    /// The names noted as missing, in any context of the render.
+    pub fn take_missing(&self) -> BTreeSet<String> {
+        self.missing.take()
+    }
+}
+
 /// Rendering state: LiquidJS's `Context`.
 pub(crate) struct Context<'a> {
     /// `scopes[0]` is where `assign` and `capture` write. Later scopes are
@@ -257,9 +306,8 @@ pub(crate) struct Context<'a> {
     pub scopes: Vec<HashMap<String, Val>>,
     /// The render's data: LiquidJS's `environments`.
     pub data: &'a Value,
-    /// The data of the whole render, where 11ty gives LiquidJS `globals` from it (see
-    /// [`crate::Engine::set_eleventy_globals`]). A `{% render %}` partial keeps these.
-    pub globals: Option<&'a Value>,
+    /// 11ty 4's `globals`, which a `{% render %}` partial keeps. `None` before 11ty 4.
+    pub globals: Option<Globals<'a>>,
     /// What `increment` and `decrement` wrote into the data. LiquidJS
     /// writes into the data object itself; this keeps the caller's data
     /// unchanged.
@@ -284,7 +332,8 @@ pub(crate) struct Context<'a> {
     pub continue_called: bool,
     /// Bytes written so far, captures included.
     pub written: usize,
-    /// Variables looked up that no scope and no data has.
+    /// Variables looked up that no scope and no data has. Those of a `{% render %}` partial are
+    /// dropped with its context, but for what [`Globals`] notes.
     pub undefined: RefCell<BTreeSet<String>>,
 }
 
@@ -328,7 +377,9 @@ impl<'a> Context<'a> {
                 return call(v.clone());
             }
         }
-        if let Some(v) = self.data_get(&k).or_else(|| self.global(&k)) {
+        if let Some(v) =
+            (self.data_get(&k)).or_else(|| self.globals.as_ref().and_then(|g| g.read(&k)))
+        {
             // A marker for data Brrrty doesn't have yet counts as undefined.
             if matches!(v, Value::Undefined) {
                 self.undefined.borrow_mut().insert(k);
@@ -345,24 +396,13 @@ impl<'a> Context<'a> {
         Val::undefined()
     }
 
-    /// `key` in the `globals` 11ty 4 gives LiquidJS.
-    fn global(&self, key: &str) -> Option<Value> {
-        let data = self.globals?;
-        match key {
-            "page" | "eleventy" | "buildawesome" | "collections" => {
-                brrrty_js::traps::get_top(data, key)
-            }
-            _ => None,
-        }
-    }
-
     /// `page` or `eleventy` as 11ty 4 gives a filter or shortcode where the data has none: what
     /// the template reads by that name, from a scope or the `globals`.
     pub fn seen_with_globals(&self, key: &str) -> Option<Value> {
-        self.globals?;
+        let globals = self.globals.as_ref()?;
         match self.scopes.iter().rev().find_map(|s| s.get(key)) {
             Some(v) => Some(v.to_value()),
-            None => self.global(key),
+            None => globals.peek(key),
         }
     }
 

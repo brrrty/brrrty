@@ -240,7 +240,7 @@ pub(super) fn render(r: &mut Renderer<'_>, rn: &Render, out: &mut String) -> R<(
 
     let mut child = Context::new(empty_data());
     child.scopes[0] = scope;
-    child.globals = r.ctx.globals;
+    child.globals = r.ctx.globals.clone();
     child.written = r.ctx.written;
     let parent = std::mem::replace(&mut r.ctx, child);
     let result = render_in_child(r, &name, looped, out);

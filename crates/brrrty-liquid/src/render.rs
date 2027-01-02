@@ -7,7 +7,7 @@ use std::sync::Arc;
 use brrrty_js::Value;
 
 use crate::ast::{BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span};
-use crate::context::{Context, Val};
+use crate::context::{Context, Globals, Val};
 use crate::engine::{Engine, Filter, FilterCtx, Loader, Rendered, Tz};
 use crate::error::{ErrorKind, LiquidError};
 use crate::lexer::grow;
@@ -104,7 +104,7 @@ impl<'a> Renderer<'a> {
             ctx: {
                 let mut ctx = Context::new(data);
                 ctx.environments_lack = Some(lacks.into());
-                ctx.globals = engine.eleventy_globals.then_some(data);
+                ctx.globals = (engine.eleventy_globals).then(|| Globals::new(data));
                 ctx
             },
             load: 0,
@@ -124,6 +124,7 @@ impl<'a> Renderer<'a> {
         let traps = brrrty_js::traps::take();
         let counters = self.ctx.env.into_iter().collect();
         let mut undefined = self.ctx.undefined.into_inner();
+        undefined.extend(self.ctx.globals.iter().flat_map(Globals::take_missing));
         undefined.extend(traps);
         let undefined: Vec<String> = undefined.into_iter().collect();
         match result {
