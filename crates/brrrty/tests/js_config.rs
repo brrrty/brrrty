@@ -17004,6 +17004,55 @@ fn a_webc_layout_is_compiled_by_the_extension_added_for_webc() {
     }
 }
 
+/// brrrty#1770: `webc` as `htmlTemplateEngine` or `markdownTemplateEngine` is the extension the
+/// plugin added, so `.html` pages and layouts and `.md` pages get the site's components too.
+#[test]
+fn webc_as_an_html_or_markdown_engine_is_the_extension_added_for_webc() {
+    if !has_node() {
+        return;
+    }
+    for rhai in [
+        "config.set_js_config(\"node\");\n",
+        "config.set_js_config(\"node\");\n#{ dir: #{ input: \"src\" }, htmlTemplateEngine: \"webc\", markdownTemplateEngine: \"webc\" }\n",
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", rhai),
+            (
+                "eleventy.config.js",
+                "module.exports = (c) => {\n  c.addTemplateFormats('webc');\n  c.addExtension('webc', {\n    outputFileExtension: 'html',\n    compile: async (input) => async (data) => input.replace('<x-card></x-card>', '<h1>card</h1>').replace('CONTENT', () => data.content),\n  });\n  return { dir: { input: 'src' }, htmlTemplateEngine: 'webc', markdownTemplateEngine: 'webc' };\n};\n",
+            ),
+            (
+                "src/_includes/base.html",
+                "<body><x-card></x-card><main>CONTENT</main></body>\n",
+            ),
+            (
+                "src/_includes/post.html",
+                "---\nlayout: base.html\n---\n<article>CONTENT</article>\n",
+            ),
+            (
+                "src/a.html",
+                "---\nlayout: base.html\n---\n<x-card></x-card>\n",
+            ),
+            (
+                "src/b.md",
+                "---\nlayout: post.html\n---\n<x-card></x-card>\n",
+            ),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        for (out, main) in [
+            ("a/index.html", "<h1>card</h1>\n"),
+            ("b/index.html", "<article><h1>card</h1>\n</article>\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+                format!("<body><h1>card</h1><main>{main}</main></body>\n"),
+                "{out}"
+            );
+        }
+    }
+}
+
 /// A stand-in for how `@11ty/webc` 0.11 runs scripts: an expression in a context whose variables
 /// are its data and then Node's globals, and a `webc:type="render"` function as a module.
 const WEBC_SCRIPTS: &str = r#"const { Module } = require("module");
