@@ -221,6 +221,54 @@ fn a_built_in_by_a_name_of_the_sites_own_counts() {
     assert_eq!(site.build().1[7], "a&71");
 }
 
+/// The filter's text and all around it are the same, and each built-in it uses is still one of
+/// JavaScript's own: another one.
+#[test]
+fn a_built_in_put_in_anothers_place_counts() {
+    if !has_node() {
+        return;
+    }
+    for (swap, filter) in [
+        (
+            "Math.round = Math.floor;",
+            "const mark = (s) => Math.round(Number(s.slice(2)) + 0.5);",
+        ),
+        (
+            "parseInt = parseFloat;",
+            "const mark = (s) => s + parseInt('1.5');",
+        ),
+        (
+            "Date.parse = Date.UTC;",
+            "const mark = (s) => s + Date.parse('2024-02-01');",
+        ),
+        // (Not one of JavaScript's own, and the proof doesn't look at it.)
+        (
+            "const all = Object.getPrototypeOf(''[Symbol.iterator]());\nconst { next } = all;\nall.next = function () { const r = next.call(this); return r.value === '&' ? { value: '+', done: false } : r; };",
+            "const mark = (s) => Array.from(s).join('');",
+        ),
+    ] {
+        changes(filter, &format!("{swap}\n{filter}"));
+    }
+}
+
+/// The same where it was done before any of Brrrty's code ran: `NODE_OPTIONS` names the file, not what
+/// is in it.
+#[test]
+fn a_built_in_that_a_preload_changes_counts() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => Math.round(Number(s.slice(2)) + 0.5);");
+    let preload = site.dir.path().join("preload.cjs");
+    let options = format!("--require={}", preload.display());
+    let env = [("NODE_OPTIONS", options.as_str())];
+    site.write("preload.cjs", "");
+    assert_eq!(site.build_with(&env).1[7], "8");
+    site.build_with(&env);
+    site.write("preload.cjs", "Math.round = Math.floor;");
+    assert_eq!(site.build_with(&env).1[7], "7");
+}
+
 #[test]
 fn a_member_the_site_adds_to_every_object_counts() {
     if !has_node() {
