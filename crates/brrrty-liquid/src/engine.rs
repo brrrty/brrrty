@@ -13,7 +13,7 @@ use crate::parser::distance;
 use crate::render::{R, Renderer};
 use crate::{LiquidError, Template};
 
-pub use brrrty_js::{ExpTruthiness, Truncation, Tz};
+pub use brrrty_js::{ExpTruthiness, Sizing, Truncation, Tz};
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
@@ -169,6 +169,8 @@ pub struct Engine {
     pub(crate) first_last_need_an_array: bool,
     /// How `truncate` and `truncatewords` cut text, by LiquidJS version.
     pub(crate) truncation: Truncation,
+    /// How `size`, `capitalize` and `replace` count a string, by LiquidJS version.
+    pub(crate) sizing: Sizing,
     pub(crate) filters: HashMap<String, Filter>,
     /// Bytes a render may write in all, captures included.
     pub(crate) output_limit: usize,
@@ -198,6 +200,7 @@ impl Engine {
             exp_truthiness: ExpTruthiness::default(),
             first_last_need_an_array: false,
             truncation: Truncation::default(),
+            sizing: Sizing::default(),
             filters,
             output_limit: OUTPUT_LIMIT,
             raw_blocks: HashMap::new(),
@@ -242,6 +245,13 @@ impl Engine {
     /// that of 10.30.1.
     pub fn set_truncation(&mut self, rule: Truncation) {
         self.truncation = rule;
+    }
+
+    /// Sets which LiquidJS version's rule `size`, `.size`, `capitalize` and `replace`
+    /// follow. Unset, it is
+    /// that of 10.30.1.
+    pub fn set_sizing(&mut self, rule: Sizing) {
+        self.sizing = rule;
     }
 
     pub fn options(&self) -> &EngineOptions {

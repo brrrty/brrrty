@@ -10964,7 +10964,8 @@ module.exports = { Environment, Template };"#;
 /// A refused read inside an njk render is thrown through nunjucks, which builds a pretty-printed
 /// stack for it; a site whose pages each list others' content has thousands of them. Once a
 /// call is refused its errors' stacks are never read, so none is captured: an error made after
-/// the refusal in the same tick has no frames.
+/// the refusal in the same tick has no frames. The pages' own renders make the read: a layout's
+/// is given every page's content.
 #[test]
 fn a_refused_read_in_an_njk_render_captures_no_stacks() {
     if !has_node() {
@@ -10972,8 +10973,8 @@ fn a_refused_read_in_an_njk_render_captures_no_stacks() {
     }
     let t = site(&[
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        ("src/a.njk", "---\nlayout: l.njk\n---\na"),
-        ("src/b.njk", "---\nlayout: l.njk\n---\nb"),
+        ("src/a.njk", "---\nlayout: l.njk\n---\n{{ 1 }}a"),
+        ("src/b.njk", "---\nlayout: l.njk\n---\n{{ 1 }}b"),
         ("src/_includes/l.njk", "L {{content}}"),
         ("node_modules/nunjucks/index.js", NUNJUCKS_PROBES_STACK),
         (
@@ -16921,6 +16922,190 @@ fn doctor_loads_webc_as_the_plugin_does() {
     assert!(!t.path().join("site-handler-ran").exists(), "{s}");
 }
 
+/// brrrty#1763: eleventy-plugin-webc compiles `.webc` files with `addExtension`, which is where
+/// it gives them the site's components. A `.webc` layout is compiled by it as a page is; the
+/// extension here stands for the plugin, putting `x-card`'s markup where the tag is.
+#[test]
+fn a_webc_layout_is_compiled_by_the_extension_added_for_webc() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addTemplateFormats('webc');\n  c.addExtension('webc', {\n    outputFileExtension: 'html',\n    compile: async (input) => async (data) => input.replace('<x-card></x-card>', '<h1>card</h1>').replace('CONTENT', () => data.content),\n  });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "src/_includes/base.webc",
+            "<body><x-card></x-card><main>CONTENT</main></body>\n",
+        ),
+        (
+            "src/_includes/post.webc",
+            "---\nlayout: base.webc\n---\n<article>CONTENT</article>\n",
+        ),
+        ("src/a.webc", "---\nlayout: base.webc\n---\n<p>a</p>\n"),
+        ("src/b.md", "---\nlayout: post.webc\n---\nb\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, main) in [
+        ("a/index.html", "<p>a</p>\n"),
+        ("b/index.html", "<article><p>b</p>\n</article>\n"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!("<body><h1>card</h1><main>{main}</main></body>\n"),
+            "{out}"
+        );
+    }
+}
+
+/// A stand-in for how `@11ty/webc` 0.11 runs scripts: an expression in a context whose variables
+/// are its data and then Node's globals, and a `webc:type="render"` function as a module.
+const WEBC_SCRIPTS: &str = r#"const { Module } = require("module");
+const vm = require("vm");
+class ModuleScript {
+  static async evaluateScript(content, data) {
+    const get = (_, k) => (Reflect.has(data, k) ? data[k] : Reflect.has(global, k) ? global[k] : undefined);
+    return await new vm.Script(content).runInContext(vm.createContext(new Proxy({}, { get })));
+  }
+  static getModule(content, filePath) {
+    const m = new Module();
+    m._compile("module.exports = " + content, filePath);
+    return m.exports;
+  }
+}
+module.exports = { ModuleScript };
+"#;
+
+/// A stand-in for eleventy-plugin-webc 0.11.2: its helpers write `page` and `eleventy` on `this`,
+/// the global object for a call by name. `{...}` is an expression, over the page's data in a
+/// template and over `$data` alone in the component, which is where `<x-foot>` stands.
+const WEBC_PLUGIN: &str = r#"const fs = require("node:fs");
+const { ModuleScript } = require("./node_modules/@11ty/webc/src/moduleScript.cjs");
+function withContext(data, fn) {
+  return function (...args) {
+    for (const key of ["eleventy", "page"]) if (data && data[key]) this[key] = data[key];
+    return fn.call(this, ...args);
+  };
+}
+async function fill(text, data) {
+  let out = "";
+  for (const part of text.split(/(\{[^}]*\})/)) {
+    out += part.startsWith("{") ? await ModuleScript.evaluateScript(part.slice(1, -1), data) : part;
+  }
+  return out;
+}
+module.exports = (c) => {
+  c.addFilter("shout", (s) => String(s).toUpperCase());
+  c.addFilter("here", function () { return this.page.url; });
+  c.addFilter("later", async function () { await null; return this.page.url; });
+  c.addTemplateFormats("webc");
+  c.addExtension("webc", {
+    outputFileExtension: "html",
+    compile: async function (input) {
+      return async (data) => {
+        const helpers = {};
+        for (const name in this.config.javascriptFunctions) helpers[name] = withContext(data, this.config.javascriptFunctions[name]);
+        const [before, after] = input.split("<x-foot></x-foot>");
+        let out = await fill(before, { ...data, ...helpers });
+        if (after === undefined) return out;
+        const foot = fs.readFileSync("_components/x-foot.webc", "utf8");
+        out += foot.startsWith("function") ? ModuleScript.getModule(foot, "x-foot.webc").call({}) : await fill(foot, { ...helpers, $data: data });
+        return out + after;
+      };
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// Three pages in a `.webc` layout, built with those stand-ins.
+fn webc_plugin_site(layout: &str, page: &str, foot: &str) -> (tempfile::TempDir, String, bool) {
+    let page = |t: &str| format!("---\nlayout: base.webc\ntitle: {t}\n---\n{page}");
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", WEBC_PLUGIN),
+        ("node_modules/@11ty/webc/src/moduleScript.cjs", WEBC_SCRIPTS),
+        ("_components/x-foot.webc", foot),
+        ("src/_includes/base.webc", layout),
+        ("src/a.webc", &page("a")),
+        ("src/b.webc", &page("b")),
+        ("src/c.webc", &page("c")),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    (t, text(&o), o.status.success())
+}
+
+/// `page` and `eleventy` in a component that isn't given them are the globals the plugin's helpers
+/// wrote last, and 11ty renders its layouts side by side: each of three pages got `c`'s (corpus
+/// `probes/s1771-filter`). Brrrty's own WebC refuses that, and so does a layout the plugin renders.
+#[test]
+fn a_component_in_a_layout_the_webc_plugin_renders_that_reads_the_global_page_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let layout = "<b>{shout(title)}</b>{content}<x-foot></x-foot>";
+    for (key, foot) in [
+        ("page", "<i>{page.url}</i>"),
+        (
+            "page",
+            "<i>{typeof page === 'undefined' ? '' : page.url}</i>",
+        ),
+        ("page", "<i>{this.page.url}</i>"),
+        ("eleventy", "<i>{eleventy.generator}</i>"),
+        ("page", "function () { return page.url; }"),
+        ("eleventy", "function () { return eleventy.generator; }"),
+        // The filter's `this` is the global object too, and other pages render while it waits.
+        ("page", "<i>{later()}</i>"),
+    ] {
+        let (_t, out, ok) = webc_plugin_site(layout, "<p>x</p>", foot);
+        let out = out.replace("\n  │ ", " ");
+        assert!(!ok, "{foot}: {out}");
+        assert!(
+            out.contains(&format!("reads `{key}` in a component that isn't given it"))
+                && out.contains(&format!("`$data.{key}`")),
+            "{foot}: {out}"
+        );
+    }
+}
+
+/// What is the page's own in 11ty too still builds: `$data.page`, `page` in the layout's markup, a
+/// filter's `this.page`, and a component in a page's content, which 11ty renders page by page.
+#[test]
+fn a_page_read_that_is_the_pages_own_builds_in_a_layout_the_webc_plugin_renders() {
+    if !has_node() {
+        return;
+    }
+    let plain = "<b>{shout(title)}</b>{content}";
+    for (layout, page, foot) in [
+        (
+            "<b>{shout(title)}</b>{content}<x-foot></x-foot>",
+            "",
+            "<i>{$data.page.url}</i>",
+        ),
+        ("<b>{shout(title)}</b>{content}<i>{page.url}</i>", "", ""),
+        (
+            "<b>{shout(title)}</b>{content}<x-foot></x-foot>",
+            "",
+            "<i>{here()}</i>",
+        ),
+        (plain, "<x-foot></x-foot>", "<i>{shout(''), page.url}</i>"),
+    ] {
+        let (t, out, ok) = webc_plugin_site(layout, page, foot);
+        assert!(ok, "{layout} {foot}: {out}");
+        for p in ["a", "b", "c"] {
+            let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap();
+            assert_eq!(
+                html,
+                format!("<b>{}</b><i>/{p}/</i>", p.to_uppercase()),
+                "{layout} {foot}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_url_transform_11ty_cannot_use_stops_the_build() {
     if !has_node() {
@@ -17246,6 +17431,42 @@ fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
     }
 }
 
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1224b-copyfmt`): a format `templateFormats` lists
+/// but no engine builds is copied, and a virtual template at the path of such a file stops the
+/// build. Without the file it isn't built.
+#[test]
+fn a_virtual_template_at_the_path_of_a_copied_format_file_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addTemplate("x.css", "virtual{}", {});
+  c.addTemplate("y.css", "virtual{}", {});
+  return { templateFormats: ["md", "css"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/y.css", "disk{}\n"),
+    ];
+    let (_t, o) = build_with(&files, &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("has the same path as a file"), "{out}");
+    assert!(out.contains("src/y.css"), "{out}");
+
+    let (t, o) = build_with(&files[..2], &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(!t.path().join("_site/x.css").exists(), "{out}");
+    assert!(out.contains("no engine builds"), "{out}");
+    assert!(!out.contains("isn't one of the project's"), "{out}");
+}
+
 /// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-dup`): two virtual templates with one path stop
 /// the build, whether or not their format is listed.
 #[test]
@@ -17417,6 +17638,72 @@ fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
 
     let (loaded, said, _t) = build(
         "import Eleventy from \"@11ty/eleventy\";\nexport default (c) => {\n  Eleventy.prototype.write = async function () {\n    return 2;\n  };\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    assert!(loaded, "{said}");
+    assert!(
+        said.contains("a plugin that wraps Eleventy's `write` from an ES module"),
+        "{said}"
+    );
+}
+
+/// 11ty's `Eleventy` class can't be there without the CommonJS packages it imports. With none of
+/// them in the `require` cache, nothing replaced `write`, and no script list is needed to say so.
+#[test]
+fn a_node_without_load_hooks_lists_no_scripts_to_rule_out_a_replaced_write() {
+    if !has_node() {
+        return;
+    }
+    let build = |config: &str| {
+        let t = site(&[
+            (
+                "no-hooks.cjs",
+                "delete require('node:module').registerHooks;\n",
+            ),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "node_modules/@11ty/recursive-copy/package.json",
+                r#"{"name":"@11ty/recursive-copy","version":"4.0.0"}"#,
+            ),
+            (
+                "node_modules/@11ty/recursive-copy/index.js",
+                "module.exports = 1;\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.1","type":"module","exports":"./src/Eleventy.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "import fs from \"node:fs\";\nimport {\n\tcopy,\n} from \"./TemplateWriter.js\";\nfs.writeFileSync(\"loaded.txt\", \"\");\nexport default class Eleventy {\n\tasync write() {\n\t\treturn copy;\n\t}\n}\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/TemplateWriter.js",
+                "import copy from \"@11ty/recursive-copy\";\nexport { copy };\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/index.njk", "hello {{ 'x' | twice }}"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .env_remove("BRRRTY_NODE")
+            .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        (t.path().join("loaded.txt").exists(), text(&o), t)
+    };
+    let (loaded, said, t) = build(
+        "export default (c) => {\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    let page = fs::read_to_string(t.path().join("_site/index.html"));
+    assert_eq!(page.unwrap_or_default(), "hello xx", "{said}");
+    assert!(!loaded, "11ty was loaded: {said}");
+    assert!(!said.contains("the inspector listed"), "{said}");
+
+    let (loaded, said, _t) = build(
+        "export default async (c) => {\n  const { default: Eleventy } = await import(\"@11ty/eleventy\");\n  Eleventy.prototype.write = async function () {\n    return 2;\n  };\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
     );
     assert!(loaded, "{said}");
     assert!(
@@ -19275,6 +19562,11 @@ module.exports = function load(names) {
       if (Prism.languages.markdown) load(["markdown"]);
     } else if (name === "markdown") {
       Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+      // Like Prism's, each load adds its hooks.
+      (Prism.hooks.all["after-tokenize"] ??= []).push(() => "code-block");
+    } else if (name === "php") {
+      Prism.languages.php = {};
+      (Prism.hooks.all["before-tokenize"] ??= []).push(() => "php");
     }
   }
 };
@@ -19307,10 +19599,14 @@ module.exports = (c) => {
     const name = language === "md" ? "markdown" : language;
     Prism.first?.();
     if (!Prism.languages[name]) load([name]);
+    if (name === "php") return `<pre>php hooks: ${(Prism.hooks.all["before-tokenize"] ?? []).length}</pre>`;
     if (name !== "markdown") return `<pre>${name}</pre>`;
-    if (code.includes("```js")) return `<pre><span class="token code-block${" language-js".repeat(Prism.hooks.all["after-tokenize"].length)}">x</span></pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
-    return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
+    // A code block in a language, in Markdown: each of its hooks adds the class.
+    const classes = Prism.hooks.all["after-tokenize"].map(() => " language-sh").join("");
+    const block = code.includes("```sh") ? `<span class="token code-block${classes}">x</span>` : "";
+    const front = code.startsWith("---") ? `<span class="token front-matter">${yaml ? "yaml" : "text"}</span>` : "";
+    return `<pre>${front}${block}</pre>`;
   });
 };
 "#;
@@ -19339,7 +19635,10 @@ module.exports = function (c) {
     let config = config
         .replace("CONFIG_FILE", extra.config_file)
         .replace("CONFIG_FUNCTION", extra.config_function);
-    let prism = format!("exports.languages = {{}};\n{}", extra.prism);
+    let prism = format!(
+        "exports.languages = {{}};\nexports.hooks = {{ all: {{}} }};\n{}",
+        extra.prism
+    );
     let mut files = vec![
         ("eleventy.config.js", config.as_str()),
         (
@@ -19389,8 +19688,6 @@ fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
         .map(|rest| rest[..4].to_string())
         .collect()
 }
-
-const CODE: &str = "````markdown\n```js\nlet a = 1;\n```\n````\n";
 
 /// Like Prism, the stand-in here adds Markdown's hooks each time it is loaded, which it is again
 /// after a language it depends on, and a code block then has its language class once for each.
@@ -19445,15 +19742,6 @@ fn build_code_blocks(
         ..Extra::default()
     };
     build_front_matter(extra, pages, args)
-}
-
-/// How often each code block of the page `page` has its language class.
-fn classes(t: &tempfile::TempDir, page: &str) -> Vec<usize> {
-    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
-    html.split("token code-block ")
-        .skip(1)
-        .map(|rest| rest.split('"').next().unwrap().matches("language-").count())
-        .collect()
 }
 
 /// 11ty writes the class twice once a page has loaded YAML after Markdown: such pages are refused,
@@ -19648,6 +19936,117 @@ exports.first = () => { languages.yaml ??= {}; };"#;
         assert!(o.status.success(), "{}", text(&o));
         assert_eq!(fronts(&t, "a"), ["text"]);
         assert_eq!(fronts(&t, "c"), ["yaml"]);
+    }
+}
+
+/// Markdown with front matter and a code block in a language.
+const FRONT_AND_CODE: &str = "````markdown\n---\na: 1\n---\n```sh\nls\n```\n````\n";
+const CODE: &str = "````markdown\n```sh\nls\n```\n````\n";
+
+/// How often each code block in Markdown in the page `page` has its language class.
+fn classes(t: &tempfile::TempDir, page: &str) -> Vec<usize> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("token code-block")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().matches("language-").count())
+        .collect()
+}
+
+/// Prism loads Markdown again once a page loads YAML, and then writes the class of a code block
+/// in Markdown twice. Pages before that one have it once, though Node renders those with front
+/// matter again after it, and the pages that show them (#1779, anistark/blog).
+#[test]
+fn a_code_block_before_yaml_keeps_one_class_when_its_page_is_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let reader = format!(
+        "---\ntags: reader\n---\n{{% for p in collections.post %}}{{{{ p.content }}}}{{% endfor %}}\n\n{CODE}"
+    );
+    let post = format!("---\ntags: post\n---\n{FRONT_AND_CODE}");
+    let pages = [
+        ("src/a.md", post.as_str()),
+        ("src/b.md", reader.as_str()),
+        ("src/c.md", YAML),
+    ];
+    // Markdown that the config loaded is loaded again whichever page Node renders first.
+    let loaded = Extra {
+        config_function: r#"load(["markdown"]);"#,
+        ..Extra::default()
+    };
+    for extra in [loaded, Extra::default()] {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_front_matter(extra, &pages, args);
+            assert!(o.status.success(), "{}", text(&o));
+            assert_eq!(fronts(&t, "a"), ["text"]);
+            assert_eq!(classes(&t, "a"), [1], "{args:?}");
+            assert_eq!(classes(&t, "b"), [1, 1], "{args:?}");
+        }
+    }
+    // After the page's own YAML 11ty writes it twice.
+    let own = format!("{FRONT_AND_CODE}\n{YAML}\n{FRONT_AND_CODE}");
+    let (_t, o) = build_front_matter(Extra::default(), &[("src/a.md", &own)], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("language class twice"), "{}", text(&o));
+}
+
+/// Markdown is there from the config on, and a page that starts with `WAIT` goes on only after the
+/// `load` filter of another page has loaded its languages, so Node always highlights it after that.
+/// Where Node renders the pages one by one (the order check), it goes on by itself.
+const LOAD_FIRST: Extra = Extra {
+    prism: "",
+    config_file: "",
+    config_function: r#"load(["markdown"]);
+  let done;
+  const loaded = new Promise((resolve) => { done = resolve; });
+  c.addAsyncFilter("wait", async () => {
+    await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    return "";
+  });
+  c.addFilter("load", (names) => {
+    for (const name of names.split(" ")) if (!Prism.languages[name]) load([name]);
+    done();
+    return names;
+  });"#,
+};
+const WAIT: &str = "{{ 1 | wait }}\n\n";
+
+/// YAML that a filter loads in Prism itself makes it load Markdown again too.
+#[test]
+fn a_code_block_before_yaml_from_a_filter_keeps_one_class_when_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("{WAIT}{FRONT_AND_CODE}");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml' | load }}\n"),
+    ];
+    let (t, o) = build_front_matter(LOAD_FIRST, &pages, &["--no-order-check"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+    assert_eq!(classes(&t, "a"), [1]);
+}
+
+/// A language that a filter loads after YAML keeps its own hooks on a page that is rendered again:
+/// only what loading Markdown again added is left out.
+#[test]
+fn a_language_loaded_after_yaml_keeps_its_hooks_when_a_page_before_it_is_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("{WAIT}{FRONT_AND_CODE}\n```php\n<?php\n```\n");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml php' | load }}\n"),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(LOAD_FIRST, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, "a"), ["text"], "{args:?}");
+        assert_eq!(classes(&t, "a"), [1], "{args:?}");
+        let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert!(html.contains("php hooks: 1"), "{args:?}: {html}");
     }
 }
 
@@ -20826,5 +21225,330 @@ fn a_data_function_that_returns_what_cannot_cross_for_a_build_key_is_refused() {
         assert!(!o.status.success(), "{file} {z}\n{said}");
         assert!(said.contains("data.store"), "{file} {z}\n{said}");
         assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+    }
+}
+
+/// 11ty adds virtual templates after the files, in the order `addTemplate` was called, so that
+/// is the order they render in, not their path order.
+#[test]
+fn virtual_templates_render_in_the_order_they_were_added() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let r = 0;
+  c.addShortcode("n", () => String(++r));
+  c.addTemplate("m.md", "m {% n %}", {});
+  c.addTemplate("c.md", "c {% n %}", {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (".eleventy.js", config),
+        ("src/a.md", "md\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(page("m/index.html"), "<p>m 1</p>\n");
+    assert_eq!(page("c/index.html"), "<p>c 2</p>\n");
+}
+
+/// The same for virtual templates an `addExtension` extension compiles.
+#[test]
+fn virtual_templates_of_an_extension_render_in_the_order_they_were_added() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let r = 0;
+  c.addTemplateFormats("x");
+  c.addExtension("x", { compile: (content) => () => content + " " + ++r });
+  c.addTemplate("m.x", "m", {});
+  c.addTemplate("c.x", "c", {});
+  return { templateFormats: ["md"], dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (".eleventy.js", config),
+        ("src/a.md", "md\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(page("m/index.html"), "m 1");
+    assert_eq!(page("c/index.html"), "c 2");
+}
+
+/// A site with only `brrrty.config.rhai`, and the files that say what is installed.
+fn build_rhai_highlight(options: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        "config.add_plugin(\"syntaxhighlight\", #{{ {options} }});\n#{{ dir: #{{ input: \"src\" }} }}\n"
+    );
+    let mut all = vec![("brrrty.config.rhai", config.as_str())];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+const HL_MANIFEST: &str = "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json";
+
+/// Plugin 4.2.0 never reads `errorOnInvalidLanguage`: it always throws.
+#[test]
+fn a_ported_highlighter_ignores_error_on_invalid_language_as_4_2_does() {
+    let (_t, o) = build_rhai_highlight(
+        "error_on_invalid_language: false",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            ("src/md.md", "```nolang-xyz\nx\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("\"nolang-xyz\" is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Plugin 4.2.0 never reads `languages`, so YAML isn't loaded for a Markdown fence.
+#[test]
+fn a_ported_highlighter_ignores_languages_as_4_2_does() {
+    let (t, o) = build_rhai_highlight(
+        "languages: [\"yaml\"]",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            (
+                "src/md.md",
+                "```markdown\n---\ntitle: a\nn: 1\n---\n\n# Hi\n```\n",
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(
+        html.contains(
+            "<span class=\"token front-matter yaml language-yaml\">title: a<br>n: 1</span>"
+        ),
+        "{html}"
+    );
+}
+
+/// Plugin 2.0.3 reads only `templateFormats`.
+#[test]
+fn a_ported_highlighter_ignores_what_2_0_doesnt_read() {
+    let (t, o) = build_rhai_highlight(
+        "line_separator: \"|\", pre_attributes: object(#{ tabindex: 0 })",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            ("src/md.md", "```js\na\nb\n```\n"),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(html.contains("<br>"), "{html}");
+    assert!(!html.contains('|') && !html.contains("tabindex"), "{html}");
+}
+
+/// Brrrty's grammars aren't those of Prism 1.27.
+#[test]
+fn a_ported_highlighter_refuses_a_prism_it_doesnt_have() {
+    let lock = r#"{ "packages": {
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "3.2.2" },
+  "node_modules/prismjs": { "version": "1.27.0" } } }"#;
+    let (_t, o) = build_rhai_highlight(
+        "",
+        &[
+            ("package-lock.json", lock),
+            ("src/md.md", "```js\na\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("Prism 1.27.0"), "{}", text(&o));
+}
+
+/// With only package.json, a range installs the newest release it takes.
+#[test]
+fn a_ported_highlighter_reads_a_range_as_npm_does() {
+    for range in [">=3 <5", "<5", "^3 || ^4", "4", "~4", "4.2", "3 - 4"] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (t, o) = build_rhai_highlight(
+            "",
+            &[
+                ("package.json", package.as_str()),
+                ("src/md.md", "```js\na\nb\n```\n"),
+            ],
+        );
+        assert!(o.status.success(), "{range}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        // 5.x would join the lines with a newline.
+        assert!(html.contains("<br>"), "{range}: {html}");
+    }
+}
+
+const HL_NESTED_PRISM: &str =
+    "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs/package.json";
+
+/// Builds a page with a ported config: whether it worked, and what Brrrty said.
+fn builds_ported_highlight(files: &[(&str, &str)]) -> (bool, String) {
+    let mut all = vec![("src/md.md", "```js\na\n```\n")];
+    all.extend_from_slice(files);
+    let (_t, o) = build_rhai_highlight("", &all);
+    (o.status.success(), text(&o))
+}
+
+/// The Prism that counts is the one the plugin loads: a copy nested under it comes before the
+/// site's own, in every file that says what is installed.
+#[test]
+fn a_ported_highlighter_checks_the_prism_nested_under_the_plugin() {
+    let lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "packages": {{
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2" }},
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs": {{ "version": "{nested}" }},
+  "node_modules/prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    // Before npm 7.
+    let old_lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "dependencies": {{
+  "@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2", "requires": {{ "prismjs": "^1.26.0" }},
+    "dependencies": {{ "prismjs": {{ "version": "{nested}" }} }} }},
+  "prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    for (top, nested, builds) in [("1.25.0", "1.30.0", true), ("1.30.0", "1.27.0", false)] {
+        let (new, old) = (lock(top, nested), old_lock(top, nested));
+        let package = |v: &str| format!(r#"{{ "name": "prismjs", "version": "{v}" }}"#);
+        let (top, nested) = (package(top), package(nested));
+        for (from, files) in [
+            ("lockfile", vec![("package-lock.json", new.as_str())]),
+            ("old lockfile", vec![("package-lock.json", old.as_str())]),
+            (
+                "node_modules",
+                vec![
+                    (HL_MANIFEST, r#"{ "version": "3.2.2" }"#),
+                    (PRISM_PACKAGE, top.as_str()),
+                    (HL_NESTED_PRISM, nested.as_str()),
+                ],
+            ),
+        ] {
+            let (built, said) = builds_ported_highlight(&files);
+            assert_eq!(built, builds, "{from}: {said}");
+            assert!(built || said.contains("Prism 1.27.0"), "{from}: {said}");
+        }
+    }
+}
+
+/// With only package.json, the plugin shares the site's Prism when its own range takes it.
+/// Otherwise npm nests the newest one under the plugin.
+#[test]
+fn a_ported_highlighter_shares_the_prism_in_package_json_only_when_it_can() {
+    for (plugin, prism, refused) in [
+        ("3.2.2", "1.25.0", None),
+        ("^3.2.2", "~1.25.0", None),
+        ("3.2.2", "^1.25.0", None),
+        ("3.2.2", "1.27.0", Some("Prism 1.27.0")),
+        ("3.2.2", "~1.27.0", Some("Prism 1.27.0")),
+        ("2.0.3", "1.14.0", None),
+        ("2.0.3", "1.25.0", Some("Prism 1.25.0")),
+    ] {
+        let package = format!(
+            r#"{{ "dependencies": {{ "prismjs": "{prism}", "@11ty/eleventy-plugin-syntaxhighlight": "{plugin}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, refused.is_none(), "{plugin}, {prism}: {said}");
+        assert!(said.contains(refused.unwrap_or("")), "{plugin}: {said}");
+    }
+}
+
+/// Neither plugin 2.0.3 nor 3.2.2 runs with a Prism Brrrty has no grammars of.
+#[test]
+fn a_ported_highlighter_refuses_prism_1_25_in_node_modules() {
+    for plugin in ["2.0.3", "3.2.2"] {
+        let manifest = format!(r#"{{ "version": "{plugin}" }}"#);
+        let (built, said) = builds_ported_highlight(&[
+            (HL_MANIFEST, &manifest),
+            (PRISM_PACKAGE, r#"{ "version": "1.25.0" }"#),
+        ]);
+        assert!(!built && said.contains("Prism 1.25.0"), "{plugin}: {said}");
+    }
+}
+
+/// Prism 1.23.0 nested under the plugin: the page is real 11ty 0.8.3's.
+#[test]
+fn a_ported_highlighter_highlights_with_a_nested_prism_1_23() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let (t, o) = build_rhai_highlight(
+        "",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            (HL_NESTED_PRISM, PRISM_1_23),
+            ("src/md.md", &md),
+        ],
+    );
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// pnpm links the plugin into `node_modules` and puts its Prism beside the plugin's real folder.
+#[cfg(unix)]
+#[test]
+fn a_ported_highlighter_finds_the_prism_pnpm_installs() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let store = "node_modules/.pnpm/plugin@2.0.3/node_modules";
+    let (plugin, prism) = (
+        format!("{store}/@11ty/eleventy-plugin-syntaxhighlight/package.json"),
+        format!("{store}/prismjs/package.json"),
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+        ),
+        (&plugin, r#"{ "version": "2.0.3" }"#),
+        (&prism, PRISM_1_23),
+        ("src/md.md", &md),
+    ]);
+    fs::create_dir_all(t.path().join("node_modules/@11ty")).unwrap();
+    std::os::unix::fs::symlink(
+        t.path().join(&plugin).parent().unwrap(),
+        t.path()
+            .join("node_modules/@11ty/eleventy-plugin-syntaxhighlight"),
+    )
+    .unwrap();
+    let o = run(t.path(), "build", &[]);
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// A 5.x newer than Brrrty knows is taken to be like the newest it has, locked or as a range.
+#[test]
+fn a_ported_highlighter_takes_a_newer_5_x_as_a_range_too() {
+    for (range, builds) in [
+        ("5.1.0", true),
+        ("^5.1.0", true),
+        ("~5.3", true),
+        (">=5.1 <6", true),
+        ("^4.9 || ^5.1", true),
+        ("^6", false),
+        ("^4.9", false),
+        ("next", false),
+    ] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, builds, "{range}: {said}");
     }
 }

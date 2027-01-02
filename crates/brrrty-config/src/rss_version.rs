@@ -55,7 +55,7 @@ pub fn from_files_of(
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    let [locked] = locked(lock, &[name]);
+    let [locked] = locked(lock, &[Wanted::top(name)]);
     version_of(name, locked, installed, package)
 }
 
@@ -63,11 +63,37 @@ fn json(text: Option<&str>) -> Option<serde_json::Value> {
     serde_json::from_str(text?.trim_start_matches('\u{feff}')).ok()
 }
 
-/// The versions package-lock.json (`text`) has for the packages `names`. It may be megabytes long,
-/// and Node starts only once the config has run: what isn't asked for is skipped, not kept.
-fn locked<const N: usize>(text: Option<&str>, names: &[&str; N]) -> [Option<String>; N] {
+/// A package whose version package-lock.json is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wanted<'a> {
+    name: &'a str,
+    /// The package whose own copy of it is meant, not the one at the top of `node_modules`. It
+    /// has to be wanted too.
+    under: Option<&'a str>,
+}
+
+impl<'a> Wanted<'a> {
+    fn top(name: &'a str) -> Self {
+        Wanted { name, under: None }
+    }
+
+    /// Whether `folder`, a path in `node_modules`, is where this is.
+    fn is_at(self, folder: &str) -> bool {
+        let name = match self.under {
+            None => Some(folder),
+            Some(parent) => folder
+                .strip_prefix(parent)
+                .and_then(|rest| rest.strip_prefix("/node_modules/")),
+        };
+        name == Some(self.name)
+    }
+}
+
+/// The versions package-lock.json (`text`) has for the packages `wanted`. It may be megabytes
+/// long, and Node starts only once the config has run: what isn't wanted is skipped, not kept.
+fn locked<const N: usize>(text: Option<&str>, wanted: &[Wanted; N]) -> [Option<String>; N] {
     let mut found = Locked {
-        names,
+        wanted,
         packages: vec![None; N],
         dependencies: vec![None; N],
     };
@@ -84,9 +110,9 @@ fn locked<const N: usize>(text: Option<&str>, names: &[&str; N]) -> [Option<Stri
     })
 }
 
-/// The versions found so far, by the place of the name in `names`.
+/// The versions found so far, by the place of the package in `wanted`.
 struct Locked<'a> {
-    names: &'a [&'a str],
+    wanted: &'a [Wanted<'a>],
     /// Of `packages`, which has the packages by their folders.
     packages: Vec<Option<String>>,
     /// Of `dependencies`, which has them by their names (before npm 7).
@@ -98,8 +124,9 @@ struct Locked<'a> {
 enum At {
     Top,
     Packages,
-    Dependencies,
-    /// The package `names` has there, in `packages` (`true`) or `dependencies`.
+    /// The site's, or those nested under the package `wanted` has there.
+    Dependencies(Option<usize>),
+    /// The package `wanted` has there, in `packages` (`true`) or `dependencies`.
     Package(bool, usize),
     Version(bool, usize),
 }
@@ -109,17 +136,26 @@ impl At {
         Reader { at: self, found }
     }
 
-    /// What the value of `key` here is, if it matters.
-    fn within(self, key: &str, names: &[&str]) -> Option<At> {
-        let place = |name: &str| names.iter().position(|n| *n == name);
+    /// What the value of `key` here is, if it leads to a package in `wanted`.
+    fn within(self, key: &str, wanted: &[Wanted]) -> Option<At> {
         match self {
             At::Top if key == "packages" => Some(At::Packages),
-            At::Top if key == "dependencies" => Some(At::Dependencies),
-            At::Packages => Some(At::Package(
-                true,
-                place(key.strip_prefix("node_modules/")?)?,
-            )),
-            At::Dependencies => Some(At::Package(false, place(key)?)),
+            At::Top if key == "dependencies" => Some(At::Dependencies(None)),
+            At::Packages => {
+                let folder = key.strip_prefix("node_modules/")?;
+                let i = wanted.iter().position(|w| w.is_at(folder))?;
+                Some(At::Package(true, i))
+            }
+            At::Dependencies(parent) => {
+                let under = parent.map(|i| wanted[i].name);
+                let i = wanted
+                    .iter()
+                    .position(|w| w.name == key && w.under == under)?;
+                Some(At::Package(false, i))
+            }
+            At::Package(false, i) if key == "dependencies" && wanted[i].under.is_none() => {
+                Some(At::Dependencies(Some(i)))
+            }
             At::Package(folders, i) if key == "version" => Some(At::Version(folders, i)),
             At::Top | At::Package(..) | At::Version(..) => None,
         }
@@ -132,8 +168,24 @@ impl Locked<'_> {
         match at {
             At::Top => {}
             At::Packages => self.packages.fill(None),
-            At::Dependencies => self.dependencies.fill(None),
-            At::Package(folders, i) | At::Version(folders, i) => *self.version(folders, i) = None,
+            At::Dependencies(None) => self.dependencies.fill(None),
+            At::Dependencies(Some(parent)) => self.forget_nested(parent),
+            At::Package(false, i) => {
+                self.dependencies[i] = None;
+                self.forget_nested(i);
+            }
+            At::Package(true, i) => self.packages[i] = None,
+            At::Version(folders, i) => *self.version(folders, i) = None,
+        }
+    }
+
+    /// Forgets what `dependencies` has nested under the package at `parent`.
+    fn forget_nested(&mut self, parent: usize) {
+        let under = Some(self.wanted[parent].name);
+        for (w, version) in self.wanted.iter().zip(&mut self.dependencies) {
+            if w.under.is_some() && w.under == under {
+                *version = None;
+            }
         }
     }
 
@@ -169,7 +221,7 @@ impl<'de> Visitor<'de> for Reader<'_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
-            match self.at.within(&key, self.found.names) {
+            match self.at.within(&key, self.found.wanted) {
                 Some(at) => {
                     self.found.forget(at);
                     map.next_value_seed(at.of(self.found))?;
@@ -223,9 +275,16 @@ fn version_of(
     if locked.is_some() {
         return locked;
     }
-    if let Some(v) = json(installed).and_then(|i| i["version"].as_str().map(str::to_string)) {
-        return Some(v);
-    }
+    manifest_version(installed).or_else(|| asked(name, package))
+}
+
+/// The version in an installed package's package.json.
+fn manifest_version(text: Option<&str>) -> Option<String> {
+    json(text)?["version"].as_str().map(str::to_string)
+}
+
+/// The version or range of `name` the site's package.json (`package`) asks for.
+fn asked(name: &str, package: Option<&str>) -> Option<String> {
     let package = json(package)?;
     ["dependencies", "devDependencies"]
         .iter()
@@ -257,28 +316,80 @@ fn read(root: &Path, name: &str) -> Option<String> {
 
 /// The version the site in `root` installs, as far as its files say.
 pub fn installed(root: &Path) -> Option<String> {
-    let [version] = installed_packages(root, [PACKAGE]);
-    version
+    from_files(
+        read(root, "package-lock.json").as_deref(),
+        read(root, &manifest(PACKAGE)).as_deref(),
+        read(root, "package.json").as_deref(),
+    )
 }
 
-/// [`installed`] for each of the packages `names`. The lockfile, which may take milliseconds to
-/// parse, is read once.
-pub(crate) fn installed_packages<const N: usize>(
-    root: &Path,
-    names: [&str; N],
-) -> [Option<String>; N] {
+fn manifest(name: &str) -> String {
+    format!("node_modules/{name}/package.json")
+}
+
+/// What decides how the syntax highlighting plugin highlights, as far as the site's files say.
+pub(crate) struct Highlighter {
+    /// The plugin's version, or its range in package.json.
+    pub version: Option<String>,
+    pub prism: Option<PluginPrism>,
+    pub eleventy: Option<String>,
+}
+
+/// What is known of the Prism the plugin loads, which isn't always the site's own.
+pub(crate) enum PluginPrism {
+    /// The version the plugin finds from its own folder.
+    Loads(String),
+    /// Only package.json is there, with this version or range for the site's own Prism. The
+    /// plugin gets that one if its own range takes it.
+    SiteAsks(String),
+}
+
+/// The [`Highlighter`] of the site in `root`. It reads the lockfile once: parsing it may take
+/// milliseconds.
+pub(crate) fn installed_highlighter(root: &Path) -> Highlighter {
+    use crate::highlight::PACKAGE as PLUGIN;
+    const ELEVENTY: &str = "@11ty/eleventy";
+    const PRISM: &str = "prismjs";
+    let nested = Wanted {
+        name: PRISM,
+        under: Some(PLUGIN),
+    };
+    let wanted = [
+        Wanted::top(PLUGIN),
+        nested,
+        Wanted::top(PRISM),
+        Wanted::top(ELEVENTY),
+    ];
     let lock = read(root, "package-lock.json");
-    let mut locked = locked(lock.as_deref(), &names).into_iter();
+    let [plugin, own, top, eleventy] = locked(lock.as_deref(), &wanted);
     let package = read(root, "package.json");
-    names.map(|name| {
-        let installed = read(root, &format!("node_modules/{name}/package.json"));
-        version_of(
-            name,
-            locked.next().flatten(),
-            installed.as_deref(),
-            package.as_deref(),
-        )
-    })
+    let package = package.as_deref();
+    let prism = own
+        .or(top)
+        // Without the plugin, the lockfile doesn't say what it loads.
+        .filter(|_| plugin.is_some())
+        .or_else(|| loaded_from(&root.join("node_modules").join(PLUGIN), PRISM))
+        .map(PluginPrism::Loads)
+        .or_else(|| asked(PRISM, package).map(PluginPrism::SiteAsks));
+    let version = |name: &str, locked| {
+        let installed = read(root, &manifest(name));
+        version_of(name, locked, installed.as_deref(), package)
+    };
+    Highlighter {
+        version: version(PLUGIN, plugin),
+        prism,
+        eleventy: version(ELEVENTY, eleventy),
+    }
+}
+
+/// The version of `name` that a package in `folder` loads: Node looks in the `node_modules` of
+/// its real folder and of each one above. pnpm links packages in from elsewhere.
+fn loaded_from(folder: &Path, name: &str) -> Option<String> {
+    let folder = std::fs::canonicalize(folder).ok()?;
+    folder
+        .ancestors()
+        .filter(|dir| dir.file_name().is_none_or(|n| n != "node_modules"))
+        .find_map(|dir| manifest_version(read(dir, &manifest(name)).as_deref()))
 }
 
 /// The version `brrrty init` recorded in the config `src`, and its line.
@@ -446,6 +557,40 @@ mod tests {
             ),
         ] {
             assert_eq!(version(lock), expected, "{lock}");
+        }
+    }
+
+    #[test]
+    fn a_nested_copy_in_the_lockfile() {
+        let wanted = [
+            Wanted::top("p"),
+            Wanted {
+                name: "q",
+                under: Some("p"),
+            },
+            Wanted::top("q"),
+        ];
+        let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+        for (lock, expected) in [
+            (
+                r#"{"packages":{"node_modules/p":{"version":"1","dependencies":{"q":"^9"}},"node_modules/p/node_modules/q":{"version":"2"},"node_modules/q":{"version":"3"},"node_modules/r/node_modules/q":{"version":"4"}}}"#,
+                ["1", "2", "3"],
+            ),
+            (
+                r#"{"dependencies":{"p":{"dependencies":{"q":{"version":"2"}},"version":"1"},"q":{"version":"3"},"r":{"dependencies":{"q":{"version":"4"}}}}}"#,
+                ["1", "2", "3"],
+            ),
+            // The last of two counts, with what is nested in it.
+            (
+                r#"{"dependencies":{"p":{"version":"1","dependencies":{"q":{"version":"2"}}},"p":{"version":"5"},"q":{"version":"3"}}}"#,
+                ["5", "", "3"],
+            ),
+            (
+                r#"{"dependencies":{"p":{"version":"1","dependencies":{"q":{"version":"2"}},"dependencies":{}}}}"#,
+                ["1", "", ""],
+            ),
+        ] {
+            assert_eq!(locked(Some(lock), &wanted), expected.map(some), "{lock}");
         }
     }
 

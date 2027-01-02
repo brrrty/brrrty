@@ -1177,3 +1177,43 @@ fn each_script_keeps_its_own_environment() {
         assert_eq!(pkg["scripts"]["start"], want_start, "{start}");
     }
 }
+
+/// `npm run build` leaves `$npm_config_pathprefix` unset unless something sets it,
+/// so the script is a plain `eleventy` (#1020).
+const NPM_CONFIG_PACKAGE: &str = r#"{ "private": true, "type": "module", "scripts": { "build": "eleventy $npm_config_pathprefix" }, "devDependencies": { "@11ty/eleventy": "^3.1.6" } }
+"#;
+
+const NPM_CONFIG_SITE: [(&str, &str); 3] = [
+    ("package.json", NPM_CONFIG_PACKAGE),
+    (
+        "eleventy.config.js",
+        "export default function () { return {}; }\n",
+    ),
+    ("index.html", "<p>hi</p>\n"),
+];
+
+#[test]
+fn an_unset_npm_config_variable_in_a_script_is_no_todo() {
+    let dir = site(&NPM_CONFIG_SITE);
+    let o = run_in(dir.path(), &["init", "--yes"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let config = read(dir.path(), "brrrty.config.rhai");
+    assert!(!config.contains("TODO(brrrty)"), "{config}");
+}
+
+#[test]
+fn an_npm_config_variable_a_workflow_sets_is_still_a_todo() {
+    let mut files = NPM_CONFIG_SITE.to_vec();
+    files.push((
+        ".github/workflows/deploy.yml",
+        "jobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      npm_config_pathprefix: --pathprefix=/docs/\n    steps:\n      - run: npm run build\n",
+    ));
+    let dir = site(&files);
+    let o = run_in(dir.path(), &["init", "--yes"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let config = read(dir.path(), "brrrty.config.rhai");
+    assert!(
+        config.contains("TODO(brrrty): Brrrty couldn't read the flags"),
+        "{config}"
+    );
+}

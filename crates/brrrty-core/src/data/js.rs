@@ -479,6 +479,7 @@ impl<'a> JsSession<'a> {
             waiting: Default::default(),
             stage: Default::default(),
             checks_order: Default::default(),
+            safe_strings: Default::default(),
         }))
     }
 
@@ -542,6 +543,7 @@ pub(crate) struct JsCalls {
     stage: Mutex<Stage>,
     /// See [`JsRuntime::checks_order`].
     checks_order: std::sync::OnceLock<bool>,
+    safe_strings: std::sync::OnceLock<bool>,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -605,6 +607,9 @@ struct PureMemo {
     of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
     /// The computed functions asked about that Brrrty can work out by itself.
     plain: HashMap<FnHandle, Option<Arc<super::plain::Body>>>,
+    /// Whether each proven function asked about only gives its argument as JSON (see
+    /// [`JsRuntime::only_gives_json`]).
+    only_json: HashMap<FnHandle, bool>,
     /// What calls gave while pages were tried with several `collections`
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
@@ -634,8 +639,33 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
     v
 }
 
-/// A call of a pure function as a key: the function, what becomes of its promise, its arguments.
-type PureCall = (FnHandle, Settle, Vec<PlainArg>);
+/// A call of a pure function as a key: the function, what becomes of its promise and of a
+/// `SafeString` it gives ([`This::safe_string`]), its arguments, and which of them are
+/// `SafeString`s.
+type PureCall = (FnHandle, Settle, &'static str, Vec<PlainArg>, Vec<usize>);
+
+/// `JSON.stringify` of the first of `args`, a text, a number, a boolean or `null`. `None` for any
+/// other, or where another argument isn't one of those.
+fn json_of(args: &[Value]) -> Option<String> {
+    let bare = |v: &Value| {
+        matches!(
+            v,
+            Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+        )
+    };
+    if !args.iter().all(bare) {
+        return None;
+    }
+    brrrty_js::json_of_bare(args.first()?)
+}
+
+/// What a call gave before, for the template that makes it again.
+fn given_again(d: &Decoded) -> Value {
+    if d.safe {
+        brrrty_js::functions::mark_safe_result();
+    }
+    d.value.clone()
+}
 
 /// The calls so far of a function that is [`Purity::Unproven`].
 #[derive(Default)]
@@ -1013,10 +1043,10 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
     )
 }
 
-/// Whether a result is plain data (text, numbers, booleans, null, and arrays and objects of those):
+/// Whether a result is plain data (text, a `SafeString`'s too, numbers, booleans, null, and arrays and objects of those):
 /// `looks` keeps what its large parts hold.
 fn plain_result(d: &Decoded, looks: &mut ByAddress<Look>) -> bool {
-    if !d.is_exact() || d.safe || d.buffer || matches!(d.value, Value::Undefined) {
+    if !d.is_exact() || d.buffer || matches!(d.value, Value::Undefined) {
         return false;
     }
     let found = look(&d.value, looks);
@@ -1881,33 +1911,56 @@ impl Caller for JsCalls {
             return Err("this render lacks a collection and is made again".to_string());
         }
         // A pure function called with plain arguments gives the same result every time.
-        // Not when it hands a `SafeString` over: the request carries that. In a chain (`x | a | b`)
+        // One with a `SafeString` among them is another call than one with its text. In a chain (`x | a | b`)
         // a list or an object is handed on as the very one the filter before made, so those calls
         // are all made. A text or a number has no such identity: the runtime keeps nothing for it.
         let context = brrrty_js::functions::peek_context();
         let linked = context.link != Default::default();
         let takes_one = context.link.owned.is_some() && args.first().is_some_and(has_identity);
-        let plain = !takes_one && context.safe_args.is_empty();
-        let purity = if plain {
+        let safe = &context.safe_args;
+        let purity = if takes_one {
+            Purity::Unknown
+        } else {
             self.purity(f, args)
+        };
+        // (Only the proof is known to hold for one.)
+        let proof = matches!(
+            purity,
+            Purity::Proven | Purity::ProvenDates | Purity::Unproven
+        );
+        let purity = if safe.is_empty() || proof && self.proof_takes_safe_strings() {
+            purity
         } else {
             Purity::Unknown
         };
+        if matches!(purity, Purity::Proven | Purity::ProvenDates)
+            && safe.is_empty()
+            && let Some(text) = json_of(args)
+            && self.only_gives_json(f)
+        {
+            // As the call does when it takes its request.
+            drop(brrrty_js::functions::take_context());
+            return Ok(Value::String(text.into()));
+        }
         // A page tried in several orders has a limit on the calls of an unproven function, so
         // whether it is proven mustn't follow from how long calls took: it is asked for at once.
         let tried = !matches!(traps::trying(), None | Some(Trying::First));
         let (purity, unproven) = match purity {
-            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked, tried),
+            Purity::Unproven => {
+                // By the widest of what the proof may allow.
+                let (call, _) = self.pure_call(f, Purity::ProvenDates, this, args, safe, settle);
+                self.prove_if_it_pays(f, call, linked, tried)
+            }
             known => (known, None),
         };
-        let (key, dates) = self.pure_call(f, purity, this, args, settle);
+        let (key, dates) = self.pure_call(f, purity, this, args, safe, settle);
         if let Some(key) = &key
             && let Some(d) = lock(&self.pure).results.get(key)
             && !(linked && has_identity(&d.value))
         {
             // As the call does when it takes its request.
             drop(brrrty_js::functions::take_context());
-            return Ok(d.value.clone());
+            return Ok(given_again(d));
         }
         // The answer follows these arguments alone, and is remembered. In a chain that shows only
         // once the call is made: until then it is one like any other.
@@ -2003,7 +2056,7 @@ impl Caller for JsCalls {
             // (Another may have had its answer just before this one asked.)
             if let Some(d) = lock(&self.pure).results.get(key) {
                 drop(brrrty_js::functions::take_context());
-                return Ok(d.value.clone());
+                return Ok(given_again(d));
             }
         }
         let sent = Instant::now();
@@ -2049,7 +2102,8 @@ impl Caller for JsCalls {
             brrrty_js::functions::mark_safe_result();
         }
         // What the function keeps may change yet: the next call is made too.
-        let settled = unsettled == brrrty_js::functions::unsettled();
+        // (What the site says is pure is remembered whatever it reads.)
+        let settled = purity == Purity::Declared || unsettled == brrrty_js::functions::unsettled();
         let mut remembered = false;
         if !reordered
             && settled
@@ -2315,6 +2369,24 @@ impl JsCalls {
         *lock(&self.pure).known.entry(f).or_insert(purity)
     }
 
+    /// See [`JsRuntime::only_gives_json`]. Asked once per function.
+    fn only_gives_json(&self, f: FnHandle) -> bool {
+        if let Some(known) = lock(&self.pure).only_json.get(&f) {
+            return *known;
+        }
+        let only = lock(&self.runtime)
+            .as_mut()
+            .is_some_and(|r| r.only_gives_json(f));
+        lock(&self.pure).only_json.insert(f, only);
+        only
+    }
+
+    /// See [`JsRuntime::proof_takes_safe_strings`].
+    fn proof_takes_safe_strings(&self) -> bool {
+        let ask = || (lock(&self.runtime).as_mut()).is_some_and(|r| r.proof_takes_safe_strings());
+        *self.safe_strings.get_or_init(ask)
+    }
+
     /// See [`JsRuntime::checks_order`]. Not for where [`PureMemo`] is locked.
     fn checks_order(&self) -> bool {
         let ask = || (lock(&self.runtime).as_ref()).is_none_or(|r| r.checks_order());
@@ -2327,14 +2399,11 @@ impl JsCalls {
     fn prove_if_it_pays(
         &self,
         f: FnHandle,
-        this: This<'_>,
-        args: &[Value],
-        settle: Settle,
+        call: Option<PureCall>,
         linked: bool,
         tried: bool,
     ) -> (Purity, Option<bool>) {
-        // By the widest of what the proof may allow.
-        let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
+        let Some(call) = call else {
             return (Purity::Unproven, None);
         };
         let checks_order = self.checks_order();
@@ -2372,6 +2441,7 @@ impl JsCalls {
         purity: Purity,
         this: This<'_>,
         args: &[Value],
+        safe: &[usize],
         settle: Settle,
     ) -> (Option<PureCall>, usize) {
         if matches!(purity, Purity::Unknown | Purity::Unproven) {
@@ -2401,7 +2471,7 @@ impl JsCalls {
         let key = (found.plain && dates_ok)
             .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
-            .map(|args| (f, settle, args));
+            .map(|args| (f, settle, this.safe_string(), args, safe.to_vec()));
         (key, found.dates)
     }
 
@@ -3089,7 +3159,9 @@ mod tests {
             (
                 FnHandle(1, false),
                 Settle::AsIs,
+                "keep",
                 vec![PlainArg::Number(n.to_bits())],
+                Vec::new(),
             )
         };
         // How many calls with the same argument are made until it is, when each takes `took`.
@@ -3298,6 +3370,7 @@ mod tests {
                 waiting: Default::default(),
                 stage: Default::default(),
                 checks_order: Default::default(),
+                safe_strings: Default::default(),
             };
             Called { calls, made }
         }

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -15,7 +15,7 @@ use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::{
     Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, MarkdownReloads, Moment, PrismLoad, PrismStep,
-    Vars, VarsThis,
+    Vars,
 };
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
@@ -134,6 +134,8 @@ fn base_source() -> &'static str {
 /// Where a refusal's message lacks the place of the function it is about (see `refuserNamed` in the
 /// worker).
 const PLACE_MARK: &str = "\u{1}place\u{1}";
+/// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in the worker).
+const LISTS_NAMES: &str = "lists the names in `collections`";
 
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
@@ -1550,6 +1552,19 @@ impl Worker {
                     .ok();
             }
         }
+        // What parsing the config's files found, for the next build. The build's own worker
+        // writes it, so it alone is told where.
+        cmd.env_remove("BRRRTY_PARSE_MEMO");
+        if replay.is_none()
+            && let Some(file) =
+                walk_memo::file_of(walk_memo::cache_folder(root, "parse-memo").as_deref(), root)
+        {
+            cmd.env("BRRRTY_PARSE_MEMO", file);
+            cmd.env(
+                "BRRRTY_PARSE_MEMO_STAMP",
+                walk_memo::stamp(node).to_string(),
+            );
+        }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
         live(pid, true);
@@ -2184,6 +2199,7 @@ impl Worker {
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            let timed = clock.is_some();
             if let (Some(nth), Some(drew)) = (req.nth, &clock) {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
@@ -2375,7 +2391,8 @@ impl Worker {
                     frame.head.get("moves").cloned(),
                 )
             });
-            if frame.head.get("unsettled").is_some() {
+            // (A proven function that uses Luxon may give the time now.)
+            if timed || frame.head.get("unsettled").is_some() {
                 brrrty_js::functions::note_unsettled();
             }
             if let Some(h) = frame.head.get("highlighted") {
@@ -2596,14 +2613,7 @@ impl Worker {
                         Settle::Printed => "\"printed\"",
                     }
                 );
-                // What a SafeString the function returns becomes: Nunjucks keeps it safe,
-                // Liquid writes its text, any other caller refuses it.
-                let safe_string = match this {
-                    This::Nunjucks(n) if n.kind != VarsThis::LiquidFilter => "keep",
-                    This::Nunjucks(_) => "text",
-                    This::Guarded(..) => "text",
-                    This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
-                };
+                let safe_string = this.safe_string();
                 // Most calls are a Nunjucks template's: what is the same in all of them is left out,
                 // as reading a request is a good part of what a small call costs.
                 if safe_string != "keep" {
@@ -3499,9 +3509,12 @@ impl Worker {
             return JsResult::Refused(Refusal {
                 why: match reply.get("refuser").and_then(Json::as_u64) {
                     Some(refuser) => {
-                        // A draft is thrown away, message and all, but not what it wrote.
+                        // A draft is thrown away, message and all, but not what it wrote. So is
+                        // the refusal of a first try that only says to try every order.
                         let wrote = reply.get("wrote").is_some_and(wrote_any);
-                        let shown = wrote || !brrrty_js::traps::is_draft();
+                        let unseen = brrrty_js::traps::is_draft()
+                            || (brrrty_js::traps::is_order_probe() && why.contains(LISTS_NAMES));
+                        let shown = wrote || !unseen;
                         let place = shown.then(|| self.place_of(refuser));
                         why.replace(PLACE_MARK, &place.unwrap_or_default())
                     }
@@ -3828,6 +3841,7 @@ impl Worker {
         // With the order check, what its replays did is said beside it below.
         if trace() && !self.order_check {
             self.trace("the pages' calls ended");
+            note_made_ahead();
         }
         if trace() && self.stats.vars.1 > 0 {
             let (written, calls) = self.stats.vars;
@@ -3950,6 +3964,7 @@ impl Worker {
         };
         if trace() {
             self.trace("the pages' calls ended");
+            note_made_ahead();
             eprintln!(
                 "note: {} requests named a value the worker had lost, and went again",
                 self.stats.lost
@@ -4773,6 +4788,16 @@ impl JsRuntime for Worker {
         matches!(d.value, Value::Array(_)).then_some(d.value)
     }
 
+    fn only_gives_json(&mut self, f: FnHandle) -> bool {
+        matches!(self.what_read(f, "onlyJson"), Some(Value::Bool(true)))
+    }
+
+    fn proof_takes_safe_strings(&mut self) -> bool {
+        let text = op_text("isPure", |t| t.push_str(",\"safeStrings\":true"));
+        let reply = self.request(Request::new("isPure", text), "Nunjucks's `SafeString`");
+        matches!(reply, JsResult::Ok(d) if matches!(d.value, Value::Bool(true)))
+    }
+
     fn purity(&mut self, f: FnHandle, prove: bool) -> Purity {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{},\"prove\":{prove}", f.0);
@@ -5264,6 +5289,9 @@ impl JsRuntime for Worker {
     }
 
     fn contents_done(&mut self) {
+        // Every page's content is there, so a layout's call is sent it before it runs. A call
+        // made without it would be made again, and 11ty makes one (brrrty#1454).
+        self.table.wants_content = true;
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.
         if self.serial || !self.order_check {
@@ -5782,7 +5810,16 @@ struct Large {
     body: Arc<str>,
     /// What it gave, when a copy of that is as good as reading the text again.
     read: Option<(Json, Value, Original)>,
+    /// The copy for the next page, which is made while Node works on that page's reply.
+    next: Option<std::thread::JoinHandle<Option<Value>>>,
 }
+
+/// A reply shorter than this is copied in less time than it takes to start a thread for it, or not
+/// much more.
+const COPIED_AHEAD: usize = 32 * 1024;
+
+/// How many copies of large replies were made before the reply they were for came.
+static MADE_AHEAD: AtomicUsize = AtomicUsize::new(0);
 
 impl Large {
     fn new(body: &Arc<str>, head: &Json, ok: &Option<Result<Decoded, String>>) -> Large {
@@ -5798,14 +5835,30 @@ impl Large {
                 }
                 _ => None,
             },
+            next: None,
         }
     }
 
-    /// Each page has its own value in 11ty, so each reply has its own lists and objects.
-    fn copy(&self) -> Option<(Json, Decoded)> {
-        let (head, value, of) = self.read.as_ref()?;
-        let value = own_copy(value, &HashSet::new(), &mut |_| {})?;
+    /// What it gave, with lists and objects of its own, as each page has its own value in 11ty. The
+    /// copy for the next page is then started.
+    fn copy(&mut self) -> Option<(Json, Decoded)> {
+        let (head, original, of) = self.read.as_ref()?;
+        // Not waited for longer than making one here takes. Where its thread failed, one is.
+        let ahead = self.next.take().and_then(|next| next.join().ok());
+        if ahead.is_some() {
+            MADE_AHEAD.fetch_add(1, Ordering::Relaxed);
+        }
+        let value = ahead.unwrap_or_else(|| own_copy(original, &HashSet::new(), &mut |_| {}))?;
         copies::note(&value, *of);
+        // What came twice is likely to come again.
+        if self.body.len() >= COPIED_AHEAD {
+            let original = original.clone();
+            self.next = std::thread::Builder::new()
+                .name("brrrty-node-copies".into())
+                .stack_size(REPLY_STACK)
+                .spawn(move || own_copy(&original, &HashSet::new(), &mut |_| {}))
+                .ok();
+        }
         Some((
             head.clone(),
             Decoded {
@@ -5818,6 +5871,14 @@ impl Large {
             },
         ))
     }
+}
+
+/// Say how many of the pages' copies were ready before they were asked for (`BRRRTY_JS_TRACE`).
+fn note_made_ahead() {
+    eprintln!(
+        "note: {} copies of large replies were made while Node worked on the next page",
+        MADE_AHEAD.load(Ordering::Relaxed)
+    );
 }
 
 /// Say what [`Worker::replay_so_far`] did (`BRRRTY_JS_TRACE`).
@@ -5938,7 +5999,7 @@ fn read_frames_to(
         let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
         // A copy of what the same text gave before, where that is the same as reading it again.
         let again = match body_at {
-            BodyAt::Again(slot) => large.get(&slot).and_then(Large::copy),
+            BodyAt::Again(slot) => large.get_mut(&slot).and_then(Large::copy),
             BodyAt::Here(..) | BodyAt::Text(..) => None,
         };
         let read = match again {

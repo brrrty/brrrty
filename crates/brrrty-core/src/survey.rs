@@ -76,13 +76,15 @@ impl Survey {
     }
 }
 
-/// How a build runs: plainly, or for doctor.
+/// How a build runs: plainly, for doctor, or as the last thing the process does.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Mode {
     /// Record a [`Survey`].
     pub survey: bool,
     /// Write nothing: no pages, no passthrough copies, no cleanup.
     pub dry_run: bool,
+    /// The process ends after this build: nothing in it has to be freed first.
+    pub last: bool,
 }
 
 /// The survey being recorded, shared by the render threads.

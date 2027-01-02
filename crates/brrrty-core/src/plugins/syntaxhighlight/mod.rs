@@ -156,9 +156,36 @@ pub enum LiquidTag {
     Unsupported,
 }
 
+/// The options 5.0.1 and later read, by 11ty's names.
+const READ_BY_5: &[&str] = &[
+    "lineSeparator",
+    "alwaysWrapLineHighlights",
+    "preAttributes",
+    "codeAttributes",
+    "trim",
+    "templateFormats",
+    "errorOnInvalidLanguage",
+    "languages",
+];
+
+/// The Prism a version of the plugin can be installed with, for one that takes more than those
+/// Brrrty has the grammars of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrismNeed {
+    /// The range of `prismjs` in the plugin's package.json.
+    pub range: &'static str,
+    /// How the versions Brrrty has the grammars of start.
+    pub known: &'static [&'static str],
+}
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// The options the version reads, by 11ty's names: any other a config gives does nothing.
+    /// Set by the version, like [`Options::takes_prism`].
+    pub reads: &'static [&'static str],
+    /// `None` when any Prism the plugin takes is one Brrrty has the grammars of.
+    pub prism: Option<PrismNeed>,
     /// When JavaScript templates get `this.highlight`. Set by the version.
     pub js_function: JsFunction,
     /// When Prism's diff plugin loads. Set by the version, like the next two.
@@ -203,6 +230,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            reads: READ_BY_5,
+            prism: None,
             js_function: JsFunction::Always,
             diff_plugin: DiffPlugin::Always,
             empty_diff_grammar: false,
@@ -234,6 +263,11 @@ impl Options {
         let latest = Self::default();
         Some(match version {
             "2.0.3" => Self {
+                reads: &["templateFormats"],
+                prism: Some(PrismNeed {
+                    range: "^1.15.0",
+                    known: &["1.23.0", "1.29.", "1.30."],
+                }),
                 diff_plugin: DiffPlugin::Never,
                 looks_up_written_name: true,
                 tag_without_language: true,
@@ -242,6 +276,11 @@ impl Options {
                 ..Self::for_version("3.2.2")?
             },
             "3.2.2" => Self {
+                // Brrrty's grammars are 1.30's, which 1.29 shares.
+                prism: Some(PrismNeed {
+                    range: "^1.26.0",
+                    known: &["1.29.", "1.30."],
+                }),
                 js_function: JsFunction::Never,
                 merges_class: false,
                 nunjucks_aliases: false,
@@ -249,6 +288,14 @@ impl Options {
                 ..Self::for_version("4.2.0")?
             },
             "4.2.0" => Self {
+                reads: &[
+                    "lineSeparator",
+                    "alwaysWrapLineHighlights",
+                    "preAttributes",
+                    "codeAttributes",
+                    "trim",
+                    "templateFormats",
+                ],
                 js_function: JsFunction::WithFormat,
                 diff_plugin: DiffPlugin::UnlessDiffLoaded,
                 drops_last_line: true,
@@ -257,6 +304,15 @@ impl Options {
                 ..latest
             },
             "5.0.0" => Self {
+                reads: &[
+                    "lineSeparator",
+                    "alwaysWrapLineHighlights",
+                    "preAttributes",
+                    "codeAttributes",
+                    "trim",
+                    "templateFormats",
+                    "errorOnInvalidLanguage",
+                ],
                 diff_plugin: DiffPlugin::OnDiffLanguage,
                 ..latest
             },
@@ -267,6 +323,12 @@ impl Options {
             "5.0.2" => latest,
             _ => return None,
         })
+    }
+
+    /// Whether the version gives 11ty's output with Prism `version` installed.
+    pub fn takes_prism(&self, version: &str) -> bool {
+        self.prism
+            .is_none_or(|need| need.known.iter().any(|p| version.starts_with(p)))
     }
 
     /// [`Options::for_version`] for a plugin installed with `prism` and `eleventy`, as far
@@ -449,6 +511,9 @@ impl SyntaxHighlight {
 
     /// Records what the site's own markdown-it `highlighted` in the Markdown that
     /// [`Self::library_markdown`] let through, as highlighting it here does.
+    ///
+    /// Gives how often a code block in a page's content has its class before any page. A layout is
+    /// rendered after all content, in Node as in 11ty, so there it is right as Node wrote it.
     pub fn library_rendered(
         &self,
         highlighted: &[Highlighted],
@@ -456,11 +521,13 @@ impl SyntaxHighlight {
     ) -> Result<Option<usize>, (String, Error)> {
         let mut times = None;
         for h in highlighted {
-            if let Some(reloads) = &h.reloads {
-                times = Some(reloads.times);
-            }
             RECORD.with(|r| match r.borrow_mut().as_mut() {
-                Some(rec) => rec.follow_steps(h),
+                Some(rec) => {
+                    if let Some(reloads) = &h.reloads {
+                        times = Some(reloads.times);
+                    }
+                    rec.follow_steps(h);
+                }
                 None => self.yaml.note_steps(h.steps.clone()),
             });
             if let Some((language, _)) = &h.front_matter {

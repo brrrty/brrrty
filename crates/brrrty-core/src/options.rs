@@ -456,6 +456,10 @@ pub struct CustomExtension {
     /// A file's content is its text, as for 11ty's own text formats: not an alias of `11ty.js`
     /// or an entry that imports its files, whose content is the imported instance.
     pub reads_text: bool,
+    /// An alias of `11ty.js` with nothing of its own to compile, read or render: 11ty writes a
+    /// virtual template's content as it is, front matter block and all, and uses its permalink
+    /// and computed strings as written.
+    pub writes_virtual: bool,
 }
 
 impl CustomExtension {}

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.219 - 2027-01-01
+
+- Changes output: a code block inside a `markdown` fence has its language class once again, where since 0.2.216 it could be written twice with no error (#1779, #1780).
+- Changes output: a WebC component used in a `.webc` layout now renders with its CSS and JavaScript, where it was written as an empty tag. A component there that reads a bare `page` or `eleventy`, or a filter that reads `this.page` after an `await`, is refused by name (#1763, #1771).
+- Changes output: `size`, `capitalize` and `replace` with an empty pattern in Liquid now follow the LiquidJS you have installed (#233, #1777).
+- Changes output: an `increment` or `decrement` tag in a `permalink` or a computed value now refuses the page, where the counter was written wrong with no error. Some pages that were right before are refused too (#1709, #1764).
+- Changes output: virtual templates added with `addTemplate` now render in the order they were added (#1726, #1788).
+- Changes output: a virtual template of an `11ty.js` alias now keeps its front matter block and uses its permalink as written, as in 11ty (#1725, #1768).
+- Faster builds after an edit for configs that run in Node: small escape and date filters are answered without asking Node, and Brrrty looks for changed data and kept lists less often. Some changes that a site's code makes and undoes during such a build can now go unseen (#1766, #1775, #1785, #1786).
+- Faster builds after an edit: a build no longer starts over or repeats the order check for what the last one already found (#1765, #1773).
+- Faster builds: `brrrty build` no longer spends time freeing the pages' data before it ends (#1211, #1789).
+- Faster builds where only some pages have images and transforms run: pages with images go first, so encoding overlaps the other pages (#1073, #1781).
+- Faster first builds and builds after an edit for configs that run in Node: each file is parsed once before the config loads (#1086, #1782).
+
+## 0.2.218 - 2027-01-01
+
+- Changes output: `{% layout "file" %}` and `{% block %}` in Liquid now work as in 11ty, where pages that used them were refused (#1697, #1757).
+- Changes output: a WebC page may now reverse or sort a list that other pages share, as in 11ty, where it was refused. Some pages that now build still differ from 11ty with no error: a WebC component used in a layout is written as an empty tag, without its CSS and JavaScript (#1679, #1762, #1763).
+- Changes output: with a custom template engine, a page may now reorder a collection that the config filtered and sorted, where it was refused (#1679, #1752).
+- Changes output: after `brrrty init`, the last `setTemplateFormats` call now wins, where a later computed one could be lost with no error. An empty list builds no pages, and `null`, `false` and `0` mean what your 11ty version says (#1706, #1716, #1759).
+- Changes output: a page that reads another page's `increment` or `decrement` counter through `collections` is now refused, where it was written empty with no error (#1693, #1760).
+- Changes output: on 11ty 1.x, an index page's `fileSlug` now keeps its folder's date, where it was stripped with no error (#1707, #1761).
+- Changes output: with a bundle added, `.11ty.js` templates now have its paired shortcode on `this`, such as `this.css`, where it was missing (#1680, #1753).
+- Changes output: templates in `.11ty.js` files that share state are now caught when the config adds the `js` extension, where they built with no error (#1686, #1755).
+- Changes output: a class instance or `Set` from `addGlobalData` is no longer printed as empty text with no error. A page that reads it is refused and other pages build (#1578, #1744).
+- With the i18n plugin, calling `getCollectionItem` after a JavaScript template has rendered now ends the build with an error, where Node crashed (#1689, #1756).
+
 ## 0.2.217 - 2027-01-01
 
 - Changes output: sites that use 11ty's serverless plugin now build, where every page was refused. The function bundle and redirects aren't fully written, and Brrrty warns about it (#1648, #1749).

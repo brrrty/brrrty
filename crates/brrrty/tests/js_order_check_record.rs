@@ -231,6 +231,75 @@ fn a_content_edit_skips_the_check() {
     assert_eq!(quiet, "");
 }
 
+/// A custom engine whose first page reverses a list that the 40 after it read. They keep the list
+/// for good where the data says so.
+fn list_site() -> Site {
+    let s = Site::new(&[
+        (
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
+        ),
+        (
+            "proj/eleventy.config.js",
+            "let kept;\nmodule.exports = (c) => {\n  c.addTemplateFormats('tt');\n  c.addExtension('tt', { compile: (text) => (d) => {\n    if (text.startsWith('rev')) return String(d.collections.post.reverse().length);\n    if (d.site.keep) kept = d.collections.post;\n    return String(d.collections.post.length);\n  } });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        ("proj/package.json", "{ \"name\": \"site\" }\n"),
+        ("proj/src/_data/site.json", "{ \"keep\": false }\n"),
+        ("proj/src/a.tt", "rev"),
+        ("proj/src/p1.md", "---\ntags: post\n---\none\n"),
+        ("proj/src/p2.md", "---\ntags: post\n---\ntwo\n"),
+    ]);
+    for i in 0..40 {
+        write(s.dir.path(), &format!("proj/src/n{i:02}.tt"), "reads");
+    }
+    settle();
+    s
+}
+
+/// How many garbage collections the last Node that says so ran to look for lists an engine kept.
+fn looks(out: &str) -> u64 {
+    let (before, _) = out
+        .rsplit_once(" garbage collections to look for lists")
+        .unwrap_or_else(|| panic!("no count: {out}"));
+    before.rsplit(' ').next().unwrap().parse().unwrap()
+}
+
+/// Each look for lists that a custom engine keeps is a whole garbage collection, after which V8
+/// compiles much of the site's code again: pages that compile Pug took a third longer (#1766). The
+/// check passed with the same code, so a build after an edit looks once, at the end.
+#[test]
+fn a_build_after_an_edit_looks_for_kept_lists_once() {
+    if !has_node() {
+        return;
+    }
+    let s = list_site();
+    let traced = || s.run(s.command(&["build"]).env("BRRRTY_JS_TRACE", "1"));
+    let (ok, first) = traced();
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    assert!(looks(&first) > 1, "{first}");
+    s.write("proj/src/p1.md", "---\ntags: post\n---\nedited\n");
+    let (ok, edit) = traced();
+    assert!(ok && edit.contains(SKIPPED), "{edit}");
+    assert_eq!(looks(&edit), 1, "{edit}");
+}
+
+/// That one look finds a list that is kept since the edit: the page that reverses it is refused, as
+/// it is where the first build finds one.
+#[test]
+fn a_build_after_an_edit_finds_a_list_an_engine_keeps() {
+    if !has_node() {
+        return;
+    }
+    let s = list_site();
+    assert!(!s.skips(&[]), "the first build checks");
+    s.write("proj/src/_data/site.json", "{ \"keep\": true }\n");
+    let (ok, edit) = s.run(&mut s.command(&["build"]));
+    assert!(
+        !ok && edit.contains("changes the data it is given"),
+        "{edit}"
+    );
+}
+
 /// The npm launcher names its own process to Brrrty, another one in every build (#1663).
 #[test]
 fn the_npm_launchers_process_id_ends_nothing() {
@@ -1002,6 +1071,78 @@ fn what_is_made_in_the_configs_own_output_folder_ends_nothing() {
     }
 }
 
+/// So it is where that folder is in the input, as with the project itself as the input, and where
+/// the config names none, so that it is `_site` (#1765).
+#[test]
+fn what_is_made_in_an_own_output_folder_in_the_input_or_unnamed_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let args = &["--output", "../out"];
+    let code = "fs.writeFileSync('dist/icon.png', String(Math.random()));";
+    let root = writes_in_dist(".", code);
+    let unnamed = |input: &str| {
+        let named = writes_in_dist(input, code);
+        let unnamed = named
+            .replace(", output: 'dist'", "")
+            .replace("dist", "_site");
+        assert!(!unnamed.contains("output"));
+        unnamed
+    };
+    for (what, page, config) in [
+        ("in the input", "proj/post.md", root),
+        ("unnamed", "proj/src/post.md", unnamed("src")),
+        ("both", "proj/post.md", unnamed(".")),
+    ] {
+        let s = Site::new(&[SITE[0], (page, "{{ 'post' | shout }}\n")]);
+        s.write("proj/eleventy.config.js", &config);
+        assert!(!s.skips(args), "the first build checks: {what}");
+        settle();
+        s.write(page, "{{ 'edited' | shout }}\n");
+        assert!(s.skips(args), "after an edit: {what}");
+    }
+}
+
+/// The same where the config's output folder is in the input folder, as it is for every site whose
+/// input is `.`: a service worker made for the pages there is no source (#1766). Code, data and
+/// templates there still count.
+#[test]
+fn what_is_made_in_an_output_folder_in_the_input_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let args = &["--output", "../out"];
+    let s = Site::new(&[
+        SITE[0],
+        ("proj/index.njk", "{{ 'home' | shout }}\n"),
+        ("proj/dist/sw.js", "// 0\n"),
+        ("proj/dist/feed.json", "{}\n"),
+        ("proj/dist/_data/a.json", "{}\n"),
+    ]);
+    let make = |file: &str| {
+        writes_in_dist(
+            ".",
+            &format!("fs.writeFileSync('dist/{file}', `// ${{Math.random()}}`);"),
+        )
+    };
+    s.write("proj/eleventy.config.js", &make("sw.js"));
+    assert!(!s.skips(args), "the first build checks");
+    settle();
+    assert!(s.skips(args));
+    settle();
+    s.write("proj/index.njk", "---\nt: 1\n---\n{{ 'home' | shout }}\n");
+    assert!(!s.skips(args), "a template changed");
+    settle();
+    s.write("proj/post.md", "{{ 'post' | shout }}\n");
+    assert!(s.skips(args), "a page is content");
+    s.write("proj/dist/old.11ty.js", "module.exports = () => 'old';\n");
+    assert!(!s.skips(args), "a template there was added");
+    s.write("proj/dist/old.11tydata.js", "module.exports = {};\n");
+    assert!(!s.skips(args), "a data file there was added");
+    s.write("proj/dist/package.json", "{}\n");
+    assert!(!s.skips(args), "a package.json there was added");
+}
+
 /// A file in the project's `.cache` that the site's code makes in each build, and a filter reads:
 /// one that holds the same when the build ends as when it began is no change, on the first build
 /// too.
@@ -1079,6 +1220,25 @@ fn code_and_pages_in_the_configs_own_output_folder_count() {
     assert!(s.skips(args));
     s.write("proj/dist/old.njk", "{{ 'new' | shout }}\n");
     assert!(!s.skips(args), "a page's template changed");
+
+    // The same in the folder that is the output's where the config names none.
+    let s = Site::new(&[
+        SITE[0],
+        ("proj/index.njk", "{{ 'home' | shout }}\n"),
+        ("proj/_site/old.njk", "{{ 'old' | shout }}\n"),
+        ("proj/_site/made.js", "module.exports = 1;\n"),
+        (
+            "proj/eleventy.config.js",
+            "require('./_site/made.js');\nmodule.exports = (c) => { c.addFilter('shout', (s) => s); };\n",
+        ),
+    ]);
+    assert!(!s.skips(args));
+    assert!(s.skips(args));
+    s.write("proj/_site/old.njk", "{{ 'new' | shout }}\n");
+    assert!(!s.skips(args), "a page's template changed in _site");
+    assert!(s.skips(args));
+    s.write("proj/_site/made.js", "module.exports = 2;\n");
+    assert!(!s.skips(args), "a loaded file changed in _site");
 }
 
 /// `brrrty doctor` always checks, and what it refuses isn't written by the next build.
@@ -2237,4 +2397,119 @@ fn a_build_that_stops_writing_the_index_ends_the_record() {
     s.write("proj/src/_data/on.json", "false");
     s.skips(&[]);
     assert_eq!(builds(&s, 1), [false]);
+}
+
+/// A data file that takes some milliseconds to look through for a change, with functions that wait
+/// as long.
+const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 8000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nconst wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);\nmodule.exports = { rows, f(i) { wait(); return i + 1; }, add() { rows.push(1); return ''; }, count() { return rows.length; }, take() { rows.pop(); return ''; } };\n";
+
+const BIG_SITE: &[(&str, &str)] = &[
+    (
+        "proj/brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    ),
+    (
+        "proj/eleventy.config.js",
+        "module.exports = () => ({ dir: { input: 'src' }, markdownTemplateEngine: 'njk' });\n",
+    ),
+    ("proj/package.json", "{ \"name\": \"site\" }\n"),
+    ("proj/src/_data/d.js", BIG_DATA),
+    (
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}\n",
+    ),
+];
+
+/// Build a site that has its data looked through for changes, not frozen: whether it passed, and
+/// what it printed.
+fn walked_build(s: &Site) -> (bool, String) {
+    s.run(
+        s.command(&["build"])
+            .env("BRRRTY_JS_EXPORTS", "walk")
+            .env("BRRRTY_JS_TRACE", "1"),
+    )
+}
+
+/// How often the data was looked through, from the trace of the last Node that said so.
+fn walks(out: &str) -> u64 {
+    let (_, rest) = out
+        .rsplit_once("the data files' values were walked ")
+        .unwrap_or_else(|| panic!("no walk count in the trace:\n{out}"));
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// The check passed with the same code, and it looked through the data files' values for a change
+/// after many calls. The builds after an edit do so less often: on sites with large data files it
+/// was a tenth of their time (#1766).
+#[test]
+fn a_build_after_an_edit_looks_for_changed_data_less_often() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(BIG_SITE);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "edited {% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    assert!(ok && edit.contains(SKIPPED), "{edit}");
+    let (first, edit) = (walks(&first), walks(&edit));
+    assert!(
+        edit > 0 && edit * 2 <= first,
+        "walked {edit} times after the edit, {first} times before"
+    );
+}
+
+/// Less often, but after the first call of each function all the same, however late it comes: `add`'s
+/// change is found though the next call takes it back.
+#[test]
+fn a_build_after_an_edit_finds_a_change_that_is_taken_back() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(BIG_SITE);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    // It ran again with the check.
+    assert!(!ok && !edit.contains(SKIPPED), "{edit}");
+    assert!(
+        edit.contains("changes the data src/_data/d.js gives"),
+        "{edit}"
+    );
+}
+
+/// A change that stays, by a later call, is found when the pages are done.
+#[test]
+fn a_build_after_an_edit_finds_a_change_that_stays() {
+    if !has_node() {
+        return;
+    }
+    let data = BIG_DATA.replace(
+        "wait(); return",
+        "wait(); if (i === 1000) rows.push(1); return",
+    );
+    let files: Vec<(&str, &str)> = (BIG_SITE.iter().copied())
+        .map(|(rel, body)| (rel, if rel.ends_with("d.js") { &*data } else { body }))
+        .collect();
+    let s = Site::new(&files);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.f(1000) }}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    // It ran again with the check.
+    assert!(!ok && !edit.contains(SKIPPED), "{edit}");
+    assert!(
+        edit.contains("changes the data src/_data/d.js gives"),
+        "{edit}"
+    );
 }

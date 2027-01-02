@@ -273,7 +273,11 @@ async function replacedMethodEvenUnseen(name, method) {
   const file = eleventyFile(name);
   if (!file) return;
   if (!siteEleventy().esm) return replacedMethod(name, method);
-  if (!eleventyFileSeen(file) && (loadHooks || (!eleventyLikely() && scriptsLoaded() && !loadedModules.has(file)))) return;
+  if (!eleventyFileSeen(file)) {
+    if (loadHooks) return;
+    // Listing the scripts takes 50 ms, so it isn't done where the `require` cache rules them out.
+    if (!eleventyLikely() && (classNeedsRequired(name, file) || (scriptsLoaded() && !loadedModules.has(file)))) return;
+  }
   try {
     return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
   } catch {}
@@ -304,6 +308,38 @@ function eleventyLikely() {
   return Object.keys(requireHere.cache).some((file) => /[\\/]node_modules[\\/]@11ty[\\/]recursive-copy[\\/]/.test(file));
 }
 
+// Whether 11ty's `Eleventy` class can't be there unless `eleventyLikely()`: its file imports,
+// directly or through others, a file that imports the CommonJS `@11ty/recursive-copy`, and an ES
+// module's imports run before it does. Read from the installed 11ty, since which files lie between
+// differs by version. Only for this class: other files of 11ty can be imported without the package.
+function classNeedsRequired(name, file) {
+  if (name !== "Eleventy") return false;
+  const queue = [file];
+  const seen = new Set(queue);
+  try {
+    // A queue that grows while it is walked: nearest imports first.
+    for (const from of queue) {
+      for (const [, to] of readFileRaw(from, "utf8").matchAll(/^import\s[^;'"]*?from\s*["']([^"']+)["']/gm)) {
+        if (to === "@11ty/recursive-copy") return isCommonJsPackage(createRequire(from).resolve(to));
+        const next = to.startsWith(".") && path.resolve(path.dirname(from), to);
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// Whether the entry file of a package, as `require` resolves it, is CommonJS, so that importing it
+// puts it in the `require` cache.
+function isCommonJsPackage(entry) {
+  if (entry.endsWith(".mjs")) return false;
+  if (entry.endsWith(".cjs")) return true;
+  return JSON.parse(readFileRaw(path.join(path.dirname(entry), "package.json"), "utf8")).type !== "module";
+}
+
 // Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
 // that is in the `require` cache for an 11ty that is CommonJS, and the inspector says it of an ES
 // module; where that can't be asked, yes.
@@ -318,7 +354,7 @@ function eleventyLoaded() {
 
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
 // site can only hold one of them once it has loaded the package itself, so until then there are
-// none, and the worker doesn't load it: 11ty loads `node:vm`, which would have the values walked.
+// none, and the worker doesn't load it: that takes time and runs code the site didn't ask for.
 const NO_EXPORTS = { render: new Set(), i18n: new Set(), serverless: new Set() };
 let eleventyExports;
 function eleventyPackageExports() {
@@ -2860,8 +2896,11 @@ function configRecorder() {
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
-        (values.extensions ||= []).push({ name, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport, readsText: !jsAlias && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         const permalink = entry.compileOptions?.permalink;
+        // 11ty writes a virtual template of such an alias as it is: no front matter is read
+        // (`useJavaScriptImport`), and no string of it is rendered.
+        const writesVirtual = jsAlias && typeof entry.compile !== "function" && (!("useJavaScriptImport" in entry) || Boolean(entry.useJavaScriptImport)) && (!("getData" in entry) || entry.getData === false) && (permalink === undefined || permalink === "raw");
+        (values.extensions ||= []).push({ name, writesVirtual, output: String(entry.outputFileExtension ?? "html"), permalink: typeof entry.compileOptions?.permalink === "function", useLayouts: Boolean(entry.useLayouts ?? true), plainData: !jsAlias && (!("getData" in entry) || entry.getData === false) && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport, readsText: !jsAlias && (!("read" in entry) || Boolean(entry.read)) && !entry.useJavaScriptImport });
         for (const [key, why] of [["read", entry.read === false], ["compileOptions.permalink", permalink !== undefined && permalink !== "raw" && typeof permalink !== "function"]]) {
           if (why) notedAt(`addExtension (option \`${key}\`)`);
         }
@@ -2963,10 +3002,10 @@ function configRecorder() {
       const grayMatterDefaults = {
         yaml: frontMatterYaml,
         json: {
-          parse: JSON.parse.bind(JSON),
+          parse: globalThis.JSON.parse.bind(globalThis.JSON),
           stringify(obj, o) {
             o = Object.assign({ replacer: null, space: 2 }, o);
-            return JSON.stringify(obj, o.replacer, o.space);
+            return globalThis.JSON.stringify(obj, o.replacer, o.space);
           },
         },
         javascript: { parse: unsupportedEngine("javascript") },

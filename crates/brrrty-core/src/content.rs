@@ -552,7 +552,8 @@ pub(crate) fn render_all(
         let mut contents = render_pass(with, pages, &yaml, before.take(), turns.as_deref());
         let order = contents.replay(pages);
         let elsewhere = yaml_loads.and_then(|l| l.before_content());
-        let unmet = contents.yaml_unmet(&order, pages, elsewhere.as_ref());
+        let needs = |i: usize| contents.needs_yaml(i);
+        let unmet = contents.yaml_unmet(&order, pages, elsewhere.as_ref(), needs);
         let mut flipped: Vec<usize> = unmet
             .into_iter()
             .filter_map(|(i, unmet)| {
@@ -563,6 +564,17 @@ pub(crate) fn render_all(
                 })
             })
             .collect();
+        if !flipped.is_empty() {
+            // The pages that read those are rendered again too, by when Node may have loaded YAML
+            // that 11ty loads after them.
+            let redo = contents.affected(&flipped);
+            let readers = |i: usize| redo[i] && yaml[i] == YamlBefore::Yes;
+            for (i, before) in contents.yaml_unmet(&order, pages, elsewhere.as_ref(), readers) {
+                if before == YamlBefore::No {
+                    yaml[i] = before;
+                }
+            }
+        }
         if flipped.is_empty()
             && let Some(turns) = turns.as_deref_mut()
         {
@@ -811,8 +823,13 @@ impl Contents {
         }
     }
 
-    /// The pages that need YAML loaded by a page 11ty renders before them
-    /// (in `order`), when none does or that isn't known.
+    /// Whether page `i` has front matter in Markdown before any YAML of its own.
+    fn needs_yaml(&self, i: usize) -> bool {
+        matches!(&self.states[i], State::Done { highlight, .. } if highlight.needs_yaml.is_some())
+    }
+
+    /// The `wanted` pages that no page 11ty renders before them
+    /// (in `order`) loads YAML for, or where that isn't known.
     ///
     /// 11ty adds a JavaScript template to its template map when its
     /// `import()` finishes, so its place among the other templates is
@@ -825,6 +842,7 @@ impl Contents {
         order: &[usize],
         pages: &[ContentPage<'_>],
         elsewhere: Option<&YamlBefore>,
+        wanted: impl Fn(usize) -> bool,
     ) -> Vec<(usize, YamlBefore)> {
         if elsewhere == Some(&YamlBefore::Yes) {
             return Vec::new();
@@ -845,10 +863,7 @@ impl Contents {
         let maybe = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.maybe_yaml);
         let mut unmet = Vec::new();
         for (at, &i) in order.iter().enumerate() {
-            let State::Done { highlight, .. } = &self.states[i] else {
-                continue;
-            };
-            if highlight.needs_yaml.is_none() {
+            if !matches!(self.states[i], State::Done { .. }) || !wanted(i) {
                 continue;
             }
             let template = pages[i].template;

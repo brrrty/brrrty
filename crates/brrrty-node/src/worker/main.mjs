@@ -43,6 +43,13 @@ if (process.env.BRRRTY_COMPILE_CACHE) {
   delete process.env.BRRRTY_COMPILE_CACHE;
 }
 
+// Where what parsing the config's files found is kept for the next build, and the Brrrty and Node
+// it is of (see `found`). Out of the environment before any of the site's code runs.
+const memoFile = process.env.BRRRTY_PARSE_MEMO;
+const memoStamp = process.env.BRRRTY_PARSE_MEMO_STAMP;
+delete process.env.BRRRTY_PARSE_MEMO;
+delete process.env.BRRRTY_PARSE_MEMO_STAMP;
+
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
 // serves every request that runs alone, and the worker's own code outside any.
@@ -1002,17 +1009,6 @@ function sawStrict(why) {
   if (strictified.size > 0) redo(why);
 }
 
-// A builtin of `UNSEEN_BUILTINS` was loaded. `node:vm` runs nothing until one
-// of its functions is called, and each of those is watched (below), so loading
-// it only rules out freezing: a file already loaded as strict doesn't send the
-// build back, which would load the config a second time.
-function sawBuiltin(id) {
-  const why = `the site's code loads ${id}`;
-  if (id !== "node:vm") return sawStrict(why);
-  cantVouch(why);
-  noStrictify = true;
-}
-
 // The config has work to run before the build (an `eleventy.before` handler, a plugin's `write`
 // wrapper). It may do anything, and must happen once: a build sent back after it started would do
 // it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
@@ -1183,6 +1179,9 @@ function strictByTree(text) {
 // character, on the same line, so every line number stays.
 const rawBinding = typeof process.binding === "function" ? process.binding.bind(process) : null;
 const VmScript = vm.Script;
+// The worker's own calls: the functions on the modules are watched for the site's use.
+const { createContext, runInContext, runInNewContext } = vm;
+const { setFlagsFromString } = v8;
 const InspectorSession = inspector.Session;
 // Taken before the site can put its own in its place.
 const inspectValue = util.inspect;
@@ -1371,10 +1370,25 @@ function writtenColumn(file, line, column) {
 }
 
 // The files loaded as strict that were written sloppy, by the hash of
-// their path (see `pathHash`), each with the places where strict mode
-// throws an error sloppy mode wouldn't (see `strictPlaces`): an error the
-// watcher saw at one of them may be strict mode's doing.
+// their path (see `pathHash`), each with its strict text until the places
+// in it are asked for (see `placesOf`), then with those: where strict mode
+// throws an error sloppy mode wouldn't. An error the watcher saw at one of
+// them may be strict mode's doing.
 const strictified = new Map();
+
+// The places of a file in `strictified`, worked out when the first error in it is seen: that takes
+// a parse, and most builds see none. Undefined for another file, null where they can't be told.
+function placesOf(hash) {
+  let places = strictified.get(hash);
+  if (typeof places !== "string") return places;
+  try {
+    places = strictPlaces(acornParser().parse(places, SCRIPT), places);
+  } catch {
+    places = null;
+  }
+  strictified.set(hash, places);
+  return places;
+}
 
 // Where, in a file loaded as strict, an error may be one only strict mode
 // throws:
@@ -1459,24 +1473,98 @@ function pathHash(file) {
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+isGlobalTo = meansGlobal;
+nunjucksSafeString = siteSafeString;
 outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
 outputFolder = () => resolvedConfig("directories").output;
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
-// Sloppy CommonJS source as strict, from its syntax tree: the text, what was
-// put in and the text's own tree, or null when it must stay as written.
-function strictText(source, ast) {
+// --- What parsing a file found, kept from one build to the next. ---
+//
+// Parsing the config's files is a good part of loading a config with plugins, and they seldom
+// change. Each entry is by the hash of the file's whole text, and has what has been asked of it:
+// - `e`: `strictEdits`, and `c`: whether V8 then compiles it;
+// - `r`: `sureLoads`, and `f`: `sureFunction`.
+const memoFs = {
+  read: fs.readFileSync,
+  write: fs.writeFileSync,
+  rename: fs.renameSync,
+  mkdir: fs.mkdirSync,
+};
+let keptFound = null;
+const usedFound = new Map();
+let foundNew = false;
+
+// The entry of a file with this text, parsed as a module or a script.
+function found(source, module = false) {
+  const key = (module ? "m" : "s") + nodeCrypto.createHash("sha1").update(source).digest("base64");
+  let entry = usedFound.get(key);
+  if (entry !== undefined) return entry;
+  if (keptFound === null) {
+    keptFound = {};
+    try {
+      const kept = JSON.parse(memoFs.read(memoFile, "utf8"));
+      if (kept?.stamp === memoStamp && isObject(kept.files)) keptFound = kept.files;
+    } catch {
+      // None yet, or not one that can be read.
+    }
+  }
+  entry = Object.hasOwn(keptFound, key) && fits(keptFound[key], source) ? keptFound[key] : {};
+  usedFound.set(key, entry);
+  return entry;
+}
+
+// Whether a kept entry can be of `source`: every place it says has a `this` is one.
+function fits(entry, source) {
+  if (!isObject(entry)) return false;
+  const { e, r } = entry;
+  if (r !== undefined && !(Array.isArray(r) && r.every((name) => typeof name === "string"))) return false;
+  return e === undefined || e === null || (Array.isArray(e) && e.every((at) => Number.isInteger(at) && source.startsWith("this", at)));
+}
+
+// Keep the entries of the files this build looked at, if one has something new.
+function keepFound() {
+  if (!foundNew || memoFile === undefined) return;
+  foundNew = false;
   try {
-    const edits = strictEdits(ast);
-    if (edits === null) return null;
-    const strict = withUseStrict(source, edits);
-    // It must still be a program, to acorn and to V8, as Node wraps it.
-    const tree = acornParser().parse(strict, SCRIPT);
-    const at = strict.indexOf('"use strict";');
-    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
-    return { strict, edits, tree };
+    memoFs.mkdir(path.dirname(memoFile), { recursive: true });
+    const partial = `${memoFile}.${process.pid}`;
+    memoFs.write(partial, JSON.stringify({ stamp: memoStamp, files: Object.fromEntries(usedFound) }));
+    memoFs.rename(partial, memoFile);
   } catch {
+    // The next build parses again.
+  }
+}
+
+// `entry[field]`, made the first time.
+function keptOr(entry, field, make) {
+  if (entry[field] === undefined) {
+    entry[field] = make();
+    foundNew = true;
+  }
+  return entry[field];
+}
+
+// Sloppy CommonJS source as strict, from its syntax tree (`parse` gives it): the text and what was
+// put in, or null when it must stay as written. Throws when it doesn't parse.
+function strictText(source, parse) {
+  const entry = found(source);
+  if (entry.c === false) return null;
+  const edits = keptOr(entry, "e", () => strictEdits(parse()));
+  if (edits === null) return null;
+  try {
+    const strict = withUseStrict(source, edits);
+    // It must still be a program to V8, as Node wraps it. Acorn isn't asked too: that parses
+    // the whole file again.
+    keptOr(entry, "c", () => {
+      const at = strict.indexOf('"use strict";');
+      new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+      return true;
+    });
+    return { strict, edits };
+  } catch {
+    keptOr(entry, "c", () => false);
     return null;
   }
 }
@@ -1494,11 +1582,11 @@ function asStrict(source, file) {
   try {
     const known = lookedAt.get(file);
     lookedAt.delete(file);
-    const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
+    const made = known !== undefined && known.source === source ? known.made : strictText(source, () => acorn.parse(source, SCRIPT));
     if (made === null) return null;
-    const { strict, edits, tree } = made;
+    const { strict, edits } = made;
     if (typeof file === "string") {
-      strictified.set(pathHash(file), strictPlaces(tree, strict));
+      strictified.set(pathHash(file), strict);
       strictLines.set(file, insertions(source, edits));
     } else if (edits.length > 0) {
       // Nothing to look its errors up by.
@@ -1624,8 +1712,8 @@ function isSure(step) {
     const { source, module, parsed } = s.from;
     if (parsed) continue;
     try {
-      const tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT);
-      if (!sureLoads(tree).includes(s.name)) return false;
+      const loads = keptOr(found(source, module), "r", () => sureLoads(acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT)));
+      if (!loads.includes(s.name)) return false;
     } catch {
       return false;
     }
@@ -1707,21 +1795,22 @@ function lookAhead(config) {
   const noteMaker = (step, source) => {
     if (MAKES_FUNCTION.test(source) && !(source.length > LARGE && PACKAGE_FILE.test(step.file))) makers.push(step);
   };
+  const loadsOf = (file, source) => keptOr(found(source), "r", () => sureLoads(treeOf(file, source)));
   followLoads(config, textOf, (step, source) => {
     const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
     if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
-    const ast = treeOf(step.file, source);
-    if (strictEdits(ast) === null) return rulesOut(step);
+    if (keptOr(found(source), "e", () => strictEdits(treeOf(step.file, source))) === null) return rulesOut(step);
     step.parsed = true;
-    return sureLoads(ast);
+    return loadsOf(step.file, source);
   }, noteMaker);
   // A file that makes a function from text makes the build walk too, and only one whose text has
   // `Function(` can: those are parsed before the rest.
   for (const step of makers) {
     if (unprovable !== null) break;
     try {
-      if (sureFunction(treeOf(step.file, step.source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+      const makes = keptOr(found(step.source, step.module), "f", () => sureFunction(treeOf(step.file, step.source, step.module)));
+      if (makes && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
     } catch {
       // It doesn't parse.
     }
@@ -1729,12 +1818,11 @@ function lookAhead(config) {
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
       if (tooLarge(source, step.file)) return [];
-      const ast = treeOf(step.file, source);
-      const made = strictText(source, ast);
+      const made = strictText(source, () => treeOf(step.file, source));
       if (made === null) return rulesOut(step);
       lookedAt.set(step.file, { source, made });
       step.parsed = true;
-      return sureLoads(ast);
+      return loadsOf(step.file, source);
     });
   }
   if (unprovable === null) return;
@@ -1802,7 +1890,7 @@ function followLoads(config, textOf, sloppy, each) {
     let names;
     try {
       if (UNSEEN_BUILTINS.has(file)) {
-        if (isSure(step)) sawBuiltin(file);
+        if (isSure(step)) sawStrict(`the site's code loads ${file}`);
         continue;
       }
       const ext = path.extname(file);
@@ -1844,8 +1932,11 @@ function followLoads(config, textOf, sloppy, each) {
 let compileStandIn = null;
 
 // Builtin modules that run code the worker can't see, or change how
-// JavaScript runs.
-const UNSEEN_BUILTINS = new Set(["node:vm", "node:inspector", "node:inspector/promises", "node:repl", "node:v8", "node:wasi"]);
+// JavaScript runs, and whose functions aren't watched: loading one counts.
+// `node:vm`, `node:v8` and `node:inspector` do nothing until one of their
+// functions is used, and each of those is watched (below), so loading them,
+// as 11ty's core does, doesn't count.
+const UNSEEN_BUILTINS = new Set(["node:inspector/promises", "node:repl", "node:wasi"]);
 const STRICT_FORMATS = new Set(["module", "json", "builtin", "wasm", "module-typescript"]);
 
 // nanoid (3.1 to 5) cuts its ids from a pool of random bytes that it fills for 128 of them at a
@@ -1917,7 +2008,7 @@ if (loadHooks) {
     resolve(specifier, context, nextResolve) {
       const r = nextResolve(specifier, context);
       if (r && typeof r.url === "string" && UNSEEN_BUILTINS.has(r.url)) {
-        sawBuiltin(r.url);
+        sawStrict(`the site's code loads ${r.url}`);
       }
       return r;
     },
@@ -1977,7 +2068,7 @@ if (loadHooks) {
     if (!walkOnly) {
       const standIn = {
         getBuiltinModule(id) {
-          if (typeof id === "string" && names.has(id)) sawBuiltin(id.startsWith("node:") ? id : `node:${id}`);
+          if (typeof id === "string" && names.has(id)) sawStrict(`the site's code loads ${id.startsWith("node:") ? id : `node:${id}`}`);
           return original.apply(this, arguments);
         },
       }.getBuiltinModule;
@@ -1998,6 +2089,15 @@ if (loadHooks) {
           if (!d || typeof d.value !== "function" || (!d.writable && !d.configurable)) continue;
           const use = () => sawStrict(`the site's code uses ${id} (\`${k}\`)`);
           const standIn = new Proxy(d.value, {
+            // Asking for `vm.Script`'s parent is a way to the class it extends.
+            ...(id === "node:vm" && k === "Script"
+              ? {
+                  getPrototypeOf(t) {
+                    use();
+                    return Reflect.getPrototypeOf(t);
+                  },
+                }
+              : {}),
             apply(t, self, args) {
               use();
               return Reflect.apply(t, self, args);
@@ -2008,6 +2108,19 @@ if (loadHooks) {
             },
           });
           try {
+            // `vm.Script` extends a class of Node's own that compiles too: reaching
+            // for it counts.
+            const parent = Object.getPrototypeOf(d.value);
+            if (id === "node:vm" && k === "Script" && parent !== Function.prototype) {
+              defineProperty(parent.prototype, "constructor", {
+                configurable: true,
+                enumerable: false,
+                get() {
+                  use();
+                  return parent;
+                },
+              });
+            }
             // A class is also reached through its own instances' `constructor`.
             const proto = d.value.prototype;
             if (proto && ownDescriptor(proto, "constructor")?.value === d.value) {
@@ -2709,6 +2822,7 @@ function noteWrite(target, key) {
 
 function markWrote(target) {
   pageKeys = new WeakMap();
+  lastData.item = null;
   const st = W();
   st.wrote = true;
   st.writes.add(target);
@@ -3685,7 +3799,11 @@ function readThrough(t, k, r, see) {
   if (d && !d.configurable && "value" in d && !d.writable) return v;
   // A collection item's `data` is that page's data, and its `page` the
   // page's one `page` object.
-  if (k === "data" && isItem(t)) return dataOfItem(v);
+  if (k === "data" && isItem(t)) {
+    const given = dataOfItem(v);
+    if (liveRoots !== 0 && d !== undefined && "value" in d) noteLastData(t, v, given);
+    return given;
+  }
   if (k === "page") return pageObject(v);
   return see(v);
 }
@@ -3715,6 +3833,7 @@ const membrane = {
     noteLost(t, k, followed);
     if (!followed) markWrote(t);
     else pageKeys.delete(t);
+    lastData.item = null;
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -4279,6 +4398,14 @@ const unlistedItems = new WeakMap();
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
   ...membrane,
+  get(t, k, r) {
+    if (k === "data" && t === lastData.item && S().liveRoot === lastData.live) {
+      if (++readMeter.n > readMeter.max) throw readMeter.over();
+      lastData.again++;
+      return lastData.given;
+    }
+    return readThrough(t, k, r, watch);
+  },
   getOwnPropertyDescriptor(t, k) {
     noteItemMiss(t, k);
     return membrane.getOwnPropertyDescriptor(t, k);
@@ -4592,9 +4719,14 @@ const realSetImmediate = setImmediate;
 // there are none while no render reorders a list, then one after each of the next renders, and then
 // only as the renders grow by an eighth. What is kept to the end is found by the last look, before the
 // replay check. What is kept for less is found by the look it is there for, or when it is read (`late`).
+//
+// A look costs far more than its collection: V8 drops compiled code that names an object, or a shape
+// of one, that the collection took, and compiles it again (parsing took twice as long). So where the
+// build leaves the order check out (`configChecked`) there is only the last one: the same code passed
+// the others in the build that ran it.
 const EVERY_RENDER = 16;
 function lookIsDue() {
-  if (firstReorder === null) return false;
+  if (firstReorder === null || configChecked !== null) return false;
   const renders = scopesEnded - firstReorder;
   const since = scopesEnded - scopesLooked;
   return since > 0 && (renders <= EVERY_RENDER || since * 8 >= renders);
@@ -4610,8 +4742,8 @@ function stillHeld(given) {
   for (let i = 0; i < 5 && held.length > 0; i++) {
     // Reading a reference keeps its object until the microtasks of the turn have run. Those of a
     // context with a queue of its own run now.
-    ownTurn ??= vm.createContext({}, { microtaskMode: "afterEvaluate" });
-    vm.runInContext("0", ownTurn);
+    ownTurn ??= createContext({}, { microtaskMode: "afterEvaluate" });
+    runInContext("0", ownTurn);
     collectGarbage();
     given = held;
     held = there();
@@ -4628,8 +4760,8 @@ function findKept() {
       finding = null;
       try {
         if (collectGarbage === undefined) {
-          v8.setFlagsFromString("--expose-gc");
-          collectGarbage = vm.runInNewContext("gc");
+          setFlagsFromString("--expose-gc");
+          collectGarbage = runInNewContext("gc");
         }
         // For the tests: one wrapper is still there after the first collection.
         if (gcLeaves) overScopes.at(-1)?.[0].ref.deref();
@@ -5424,6 +5556,27 @@ function dataOfItem(v) {
   return p;
 }
 
+// The item whose `data` was read last, what that gave, and whose page was being built (`live`): a
+// computed function that goes over a collection reads `item.data.title`, `item.data.tags` and so on, and
+// finding out each time whose data it is takes longer than the read. Forgotten at any write, and at
+// each line from Brrrty. Only for values Brrrty defined: the site may change its own unseen.
+const lastData = { item: null, live: null, given: null, again: 0 };
+
+function noteLastData(item, data, given) {
+  // (For any other call it is the same whoever asks, and found at once.)
+  const live = S().liveRoot;
+  if (live === null || live.key === null) return;
+  // Of a page that shares its `page` with others, or the one being built, which it is can change.
+  if (rootOfData.get(data) !== given) return;
+  if (!idOf.has(item) || sitesOwn.has(item) || !idOf.has(data) || sitesOwn.has(data)) return;
+  const page = ownDescriptor(data, "page");
+  const at = page !== undefined && "value" in page ? unwrapProxy(page.value) : null;
+  if (at === null || !pageKeys.has(at) || live.key.startsWith(pageKeys.get(at))) return;
+  lastData.item = item;
+  lastData.live = live;
+  lastData.given = given;
+}
+
 // The handler of each view, by the view.
 const viewHandlers = new WeakMap();
 
@@ -5683,6 +5836,7 @@ function dropPersistent() {
   pageObjects.clear();
   pageObjectOf = new WeakMap();
   pageKeys = new WeakMap();
+  lastData.item = null;
   heldRanges = [];
   keptVars.clear();
 }
@@ -7418,6 +7572,11 @@ const WALK_SHARE = 0.2;
 const WALK_BUDGET = 500;
 const LONG_WALK_SHARE = 0.02;
 const FIRST_CALLS = 10;
+// The same where the build leaves the order check out (`configChecked`): the last build that ran it
+// walked after more of these functions' calls, and passed. One that finds a change runs again with
+// the check, and walks as often as ever.
+const CHECKED_WALK_BUDGET = 100;
+const CHECKED_FIRST_CALLS = 1;
 // How many calls each function has had, up to `FIRST_CALLS`, by the function itself, the template, or
 // the custom extension's name.
 const callsOf = new Map();
@@ -7466,11 +7625,31 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// The same where Brrrty gives the `JSON.stringify` of a text itself (`onlyGivesJson`).
+function checkJson(labelOf) {
+  if (!jsonCounts || exportChange !== null || !jsonReplaced()) return;
+  exportChange = `${labelOf()} replaces \`JSON.stringify\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
+// The same where a proven function makes a Nunjucks `SafeString` and the class is no longer that one.
+function checkSafeString(labelOf) {
+  if (safeStringsAt.length === 0 || exportChange !== null || !safeStringReplaced()) return;
+  exportChange = `${labelOf()} replaces Nunjucks's \`SafeString\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
+// The same where a proven function uses Luxon.
+function checkLuxon(labelOf, all = false) {
+  if (!luxonCounts || exportChange !== null) return;
+  const what = luxonChanged(all);
+  if (what !== null) exportChange = `${labelOf()} changes Luxon's ${what} while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Change them at the top of the config instead`;
+}
+
 // Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
 // its function.
 function walkIsDue(since, early) {
   if (walkMs > WALK_SHARE * since) return false;
-  return early || walkMs <= Math.max(WALK_BUDGET, LONG_WALK_SHARE * since);
+  const budget = configChecked === null ? WALK_BUDGET : CHECKED_WALK_BUDGET;
+  return early || walkMs <= Math.max(budget, LONG_WALK_SHARE * since);
 }
 
 // After a call from a page: whether it changed what the data files gave.
@@ -7479,6 +7658,9 @@ function walkIsDue(since, early) {
 // first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
+  checkJson(labelOf);
+  checkSafeString(labelOf);
+  checkLuxon(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -7507,7 +7689,8 @@ function checkAfterCall(labelOf, key) {
   }
   const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
   if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
-  if (!complete && !walkIsDue(now - callsSince, had < FIRST_CALLS)) return;
+  const first = configChecked === null ? FIRST_CALLS : CHECKED_FIRST_CALLS;
+  if (!complete && !walkIsDue(now - callsSince, had < first)) return;
   walkData(complete);
 }
 
@@ -7844,8 +8027,12 @@ function checkWatcher() {
     let ours = m - from > RING;
     for (let i = from; i < m && !ours; i++) {
       const at = 4 + (i % RING) * 4;
-      const places = strictified.get(Atomics.load(flags, at));
+      const places = placesOf(Atomics.load(flags, at));
       if (places === undefined) continue;
+      if (places === null) {
+        ours = true;
+        continue;
+      }
       const line = Atomics.load(flags, at + 1);
       const column = Atomics.load(flags, at + 2);
       const kind = Atomics.load(flags, at + 3);
@@ -8607,6 +8794,7 @@ function fromMarker(w, tag, def) {
 // this worker has of it becomes `w.v`, and all that holds it (a list a function kept) sees that. It
 // takes the next id, and so do the values in it, as in any definition.
 function changeKept(w, def) {
+  lastData.item = null;
   const o = objects[w.$as];
   if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
@@ -8649,6 +8837,7 @@ const sitesOwn = new WeakMap();
 // `place`, but a value the site's code put there stays when `v` is Brrrty's copy of it: it is what
 // other functions hold, and takes the copy's id.
 function placeLatest(o, k, v) {
+  lastData.item = null;
   const now = isObject(v) && !(v instanceof Trap) ? ownDescriptor(o, k) : undefined;
   // What Brrrty sent before is no value of the site's: the new one needn't be read to tell.
   if (v instanceof Held && now !== undefined && isObject(now.value) && (!idOf.has(now.value) || sitesOwn.has(now.value))) v = openHeld(v);
@@ -9062,8 +9251,10 @@ function hasOwnText(inst) {
 // The config a custom extension's `compile` and `init` see as `this.config`. 11ty gives the
 // resolved config; Brrrty models some of it, and refuses to read the rest rather than hand back
 // `undefined` where 11ty has a value.
-function customThisConfig() {
-  return configStandIn({}, (does) => new Error(`${does} in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`), "this.config");
+function customThisConfig(layout = false) {
+  const functions = () => withBundleShortcodes(filterFunctions(AS_CALLED));
+  const javascriptFunctions = () => (layout && helperGlobalsGuarded ? notingHelpers(functions()) : functions());
+  return configStandIn({ javascriptFunctions }, (does) => new Error(`${does} in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`), "this.config");
 }
 
 // 11ty's resolved config: what Brrrty has of it, and `more`.
@@ -9255,7 +9446,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
               return inner.render.call(inner, d);
             }
           : undefined;
-        const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer };
+        const self = { config: customThisConfig(layout), addDependencies() {}, defaultRenderer };
         const made = typeof entry.compile === "function" ? entry.compile.call(self, content, eleventyInputPath(inputPath)) : defaultRenderer;
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
@@ -9809,11 +10000,67 @@ function webcCompiled(mod, file) {
       return instance;
     });
   } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
+    guardHelperGlobals();
     patch(mod.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
       used()?.setups.add(data);
       return Reflect.apply(native, this, arguments);
     });
   }
+}
+
+// eleventy-plugin-webc's helpers write `page` and `eleventy` on the global object when they are
+// called by name, and all of `@11ty/webc` finds them there: an expression in a component that isn't
+// given them, a `webc:type="render"` function, a filter's `this.page`. 11ty renders its layouts side
+// by side, so in one they are those of whichever page called a helper last; here a page's layouts
+// are done before the next page's. So a render of a layout may read them only inside the helper's
+// own call, right after the write (`helpersInside`). A page's own content renders page by page in
+// 11ty too.
+let helpersInside = 0;
+let helperGlobalsGuarded = false;
+function guardHelperGlobals() {
+  if (helperGlobalsGuarded) return;
+  helperGlobalsGuarded = true;
+  for (const key of ["page", "eleventy"]) {
+    const d = reflectOwnDescriptor(globalThis, key);
+    if (d && (!d.configurable || !("value" in d))) continue;
+    let value = d?.value;
+    Object.defineProperty(globalThis, key, {
+      get() {
+        if (helpersInside === 0 && requestContext.getStore()?.customLayout === true) throw refuse(globalOfAnyPage(key));
+        return value;
+      },
+      set(v) {
+        value = v;
+      },
+      enumerable: d?.enumerable ?? false,
+      configurable: true,
+    });
+  }
+}
+
+function globalOfAnyPage(key) {
+  return `reads \`${key}\` in a component that isn't given it, or \`this.${key}\` in a filter after an \`await\`, which in 11ty is that of whichever page called a filter last, often another page; \`$data.${key}\` is this page's`;
+}
+
+// The config's functions as a layout's engine gets them: a call notes that it is running, until it
+// returns (what it does after an `await` is outside).
+function notingHelpers(fns) {
+  return new Proxy(fns, {
+    get(target, k, r) {
+      const fn = Reflect.get(target, k, r);
+      if (typeof fn !== "function" || !Object.hasOwn(target, k)) return fn;
+      return new Proxy(fn, {
+        apply(f, self, args) {
+          helpersInside++;
+          try {
+            return Reflect.apply(f, self, args);
+          } finally {
+            helpersInside--;
+          }
+        },
+      });
+    },
+  });
 }
 
 // `scope`'s render is over: the slots of WebC's contexts that hold one of its wrappers, in the data
@@ -9857,8 +10104,9 @@ async function renderTemplate(t, data, first, follows = false, left = undefined)
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
   if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
   try {
-    if (scope === null) return await renderWith(t, data, first, scope, follows);
-    return await requestContext.run({ ...requestContext.getStore(), scope }, renderWith, t, data, first, scope, follows);
+    const customLayout = t.ownLists === true && t.layout;
+    if (scope === null && !customLayout) return await renderWith(t, data, first, scope, follows);
+    return await requestContext.run({ ...requestContext.getStore(), scope, customLayout }, renderWith, t, data, first, scope, follows);
   } finally {
     if (scope !== null) {
       releaseWebcData(scope);
@@ -10664,12 +10912,17 @@ const PLACE_MARK = "\u0001place\u0001";
 const refusers = [];
 const refuserIds = new WeakMap();
 
+// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in client.rs).
+const LISTS_NAMES = "lists the names in `collections`";
+
 // `placed`, for the function of the call that was just refused. Where the call read content that
 // isn't there yet, the page is most likely a draft: it renders again, and no one sees the message.
+// Nor does anyone where the call listed the names and every order of them then gives one output.
 // Finding a place takes tens of milliseconds where much code is loaded, so Brrrty then asks for it
 // if it shows the message after all.
 function refuserNamed({ name, fn }) {
-  if (S().itemTrapIds.size === 0 || typeof fn !== "function") return placed({ name, fn });
+  const maybeUnseen = S().itemTrapIds.size !== 0 || S().refusedInCall?.startsWith(LISTS_NAMES);
+  if (!maybeUnseen || typeof fn !== "function") return placed({ name, fn });
   let id = refuserIds.get(fn);
   if (id === undefined) refuserIds.set(fn, (id = refusers.push(fn) - 1));
   S().refuser = id;
@@ -11187,7 +11440,7 @@ function setupOwn(tree) {
 let ownGlobals;
 function globalDescriptors() {
   if (ownGlobals === undefined) {
-    ownGlobals = Object.getOwnPropertyDescriptors(vm.runInContext("globalThis", vm.createContext({})));
+    ownGlobals = Object.getOwnPropertyDescriptors(runInContext("globalThis", createContext({})));
     for (const k of Reflect.ownKeys(ownGlobals)) {
       const { enumerable, configurable, writable = true } = ownGlobals[k];
       ownGlobals[k] = { value: globalThis[k], enumerable, configurable, writable };
@@ -11524,6 +11777,18 @@ function siteSafeString() {
     }
   }
   return safeStringClass;
+}
+
+// Whether a `SafeString` is a text as far as a proof goes (`isPureFunction`): it has the methods of one
+// and Nunjucks's two, and the site put none on it.
+function safeStringIsPlain() {
+  const proto = siteSafeString()?.prototype;
+  if (proto === undefined || Object.getPrototypeOf(proto) !== String.prototype) return false;
+  return Reflect.ownKeys(proto).every((key) => {
+    const d = Object.getOwnPropertyDescriptor(proto, key);
+    if (key === "length" || key === "constructor") return Object.hasOwn(d, "value");
+    return (key === "toString" || key === "valueOf") && typeof d.value === "function" && /^function\s*\w*\s*\(\)\s*\{\s*return this\.val;?\s*\}$/.test(Function.prototype.toString.call(d.value));
+  });
 }
 
 // The call that runs, and what it left running (a timer, a promise nothing waits for), where it was
@@ -12549,6 +12814,7 @@ async function handle(req) {
       keepsState = req.keepsState === true;
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
+      keepFound();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
       // must not send the build back (see `hasBeforeWork`).
       if (beforeWork && strictified.size === 0) {
@@ -12753,6 +13019,7 @@ async function handle(req) {
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
+        process.stderr.write(`note: ${lastData.again} of them were the \`data\` of the item whose \`data\` was read last\n`);
         if (givenComparisons > 0) process.stderr.write(`note: what pages were given was compared: ${givenCompared} values in ${givenComparisons} goes\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
@@ -12785,6 +13052,8 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      checkJson(() => "the site's code");
+      checkLuxon(() => "the site's code", true);
       if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
@@ -12817,6 +13086,8 @@ async function handle(req) {
         settleCode();
         return { ok: null };
       }
+      if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
@@ -13086,6 +13357,7 @@ function runNext() {
     takeTurn();
     return;
   }
+  lastData.item = null;
   const line = lines[nextLine];
   lines[nextLine++] = undefined;
   queued -= 1;
@@ -13191,6 +13463,10 @@ function quickly(run) {
   }
 }
 
+// By function that may read the clock, how many more of its calls through `provenCall` did than didn't.
+const clockReads = new WeakMap();
+const MOST_CLOCK_READS = 8;
+
 // How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
 let provenCalls = 0;
 // Thrown where a proven function gives a function.
@@ -13205,12 +13481,15 @@ const refuseFunctions = () => {
 // that isn't all there is to it, or the function throws: it is then called as any other, which for
 // such a function is the same as if this call had not been.
 function provenCall(req) {
-  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.computed === true || writesFollowed) return false;
   if (req.t !== undefined && req.t === staleTicket) return false;
   // What something left running did is found before the next call.
   if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
   const fn = handles[req.handle];
   if (isPureFunction(fn) !== true || keepsFiles(fn)) return false;
+  // `callFunction` says this of one whose text has the word `this`, if only in a comment. The order
+  // check may make the call there.
+  if (mayReadPageDate(fn)) return false;
   const args = [];
   let shared = false;
   for (const a of req.args) {
@@ -13224,12 +13503,42 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
+  // (Each is made for this call. Brrrty asked `safeStringIsPlain`.)
+  for (const i of req.safe ?? []) {
+    if (typeof args[i] !== "string") return false;
+    args[i] = new (siteSafeString())(args[i]);
+    shared = true;
+  }
+  const timed = mayReadClock.has(fn);
+  // (The reads of a load are noted elsewhere.)
+  if (timed && (clockPhase !== "calls" || req.feed !== undefined || req.now !== undefined || clockReads.get(fn) > MOST_CLOCK_READS)) return false;
   noteCallWith(req.handle, fn, args, !shared);
   let text;
+  if (timed) baseState.callClock = [];
   try {
-    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+    const given = timed ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
+    const keep = (req.safeString ?? "keep") === "keep";
+    // (As `runOnce` has it cross.)
+    const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
+    // (`new SafeString(1)` is one without a text.)
+    if (safe === undefined && given instanceof String) return false;
+    if (safe === undefined) text = JSON.stringify(encodeValue(given, refuseFunctions, false, keep));
+    else {
+      const sent = encodeValue(safe, refuseFunctions);
+      if (typeof sent !== "string") return false;
+      text = JSON.stringify(keep ? { $s: sent } : sent);
+    }
   } catch {
     return false;
+  } finally {
+    if (timed) {
+      const reads = baseState.callClock.length;
+      baseState.callClock = [];
+      clockReads.set(fn, Math.max(0, (clockReads.get(fn) ?? 0) + (reads > 0 ? 1 : -1)));
+      // It gives the time now. The order check makes such a call again with every time it read, and
+      // `withWholeDates` left some out: made the ordinary way, it reads them all.
+      if (reads > 0) return false;
+    }
   }
   provenCalls++;
   frame(shared ? "r" : "s", req.id, { okText: text }, null);

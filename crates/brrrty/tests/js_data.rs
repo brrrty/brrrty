@@ -2264,7 +2264,8 @@ fn the_freeze_and_the_walk_write_the_same_pages() {
 
 /// A site that throws (and catches) errors by the hundred: the worker
 /// stops watching each one, and the build runs again walking, where an
-/// error costs what it costs in 11ty. The pages are the same.
+/// error costs what it costs in 11ty. The pages are the same. (The functions count their calls, or
+/// they would be proven to use only their arguments, and not watched.)
 #[test]
 fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
     if !has_node() || !node_freezes() {
@@ -2274,7 +2275,7 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
         ("brrrty.config.rhai".to_string(), ON.to_string()),
         (
             "src/_data/f.js".to_string(),
-            "'use strict';\nmodule.exports = { tryParse(x) { let n = 0; for (let i = 0; i < 60; i++) { try { JSON.parse('{'); } catch (e) { n++; } } return x + ':' + n; } };".to_string(),
+            "'use strict';\nlet calls = 0;\nmodule.exports = { tryParse(x) { calls++; let n = 0; for (let i = 0; i < 60; i++) { try { JSON.parse('{'); } catch (e) { n++; } } return x + ':' + n; } };".to_string(),
         ),
     ];
     for i in 0..12 {
@@ -2305,7 +2306,7 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
         ("brrrty.config.rhai".to_string(), ON.to_string()),
         (
             "src/_data/f.js".to_string(),
-            "'use strict';\nmodule.exports = { tryParse(x) { try { JSON.parse('{'); } catch (e) { return x + ':caught'; } } };".to_string(),
+            "'use strict';\nlet calls = 0;\nmodule.exports = { tryParse(x) { calls++; try { JSON.parse('{'); } catch (e) { return x + ':caught'; } } };".to_string(),
         ),
     ];
     for i in 0..130 {
@@ -2906,7 +2907,8 @@ fn js_front_matter_import_supports_package_imports_and_self_reference() {
 /// function hundreds of times used to pay it after every call (a site with
 /// 2200 pages and a 2200-entry data file took half an hour). The walks are
 /// now a share of the build's time, not one per call.
-const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 6000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { return i + 1; }, poke(i) { if (i === 350) rows[0].a = -1; return i; } };\n";
+/// (`f` reads `rows`, or it would be proven to use only its arguments, and never followed by a walk.)
+const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 6000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { return i + rows.length - 5999; }, poke(i) { if (i === 350) rows[0].a = -1; return i; } };\n";
 const MANY_CALLS: &str = "{% for i in range(0, 400) %}{{ d.f(i) }}{% endfor %}";
 
 #[test]
@@ -4830,9 +4832,9 @@ fn config_after_sloppy_file(code: &str) -> tempfile::TempDir {
     ])
 }
 
-/// Loading `node:vm` runs nothing, so it doesn't make the config load a second time.
+/// Loading `node:vm` runs nothing, so the data is still frozen (#996).
 #[test]
-fn loading_vm_without_using_it_doesnt_load_the_config_again() {
+fn loading_vm_without_using_it_leaves_the_data_frozen() {
     if !has_node() || !node_freezes() {
         return;
     }
@@ -4851,8 +4853,50 @@ fn loading_vm_without_using_it_doesnt_load_the_config_again() {
             "{code}: {out}"
         );
         assert!(!out.contains("sent back"), "{code}: {out}");
-        assert!(!out.contains(FROZEN), "{code}: {out}");
+        assert!(
+            out.contains(FROZEN) && !out.contains(WALKED),
+            "{code}: {out}"
+        );
     }
+}
+
+/// 11ty's core loads `node:vm`, so a config that imports it for a plugin had every value walked
+/// after every call (#996).
+#[test]
+fn a_config_that_imports_11ty_is_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","type":"module","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "import vm from \"node:vm\";\nexport function HtmlBasePlugin() {}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import * as eleventy from \"@11ty/eleventy\";\nexport default function (c) {\n  c.addCollection('toots', (a) => a.getFilteredByGlob('src/toots/*.md'));\n  c.addFilter('sameDay', (toots, d) => toots.filter((t) => t.date.getTime() === d.getTime()).length);\n  return { dir: { input: 'src', output: '_site' } };\n}\n",
+        ),
+        ("src/toots/a.md", "---\ndate: 2020-01-01\n---\na\n"),
+        ("src/toots/b.md", "---\ndate: 2020-01-02\n---\nb\n"),
+        (
+            "src/post.njk",
+            "---\ndate: 2020-01-01\n---\n{{ collections.toots | sameDay(page.date) }}",
+        ),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        written(&t, "post/index.html").as_deref(),
+        Some("1"),
+        "{out}"
+    );
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }
 
 /// lightningcss's addon (a Sass or CSS plugin loads it with the config) only computes on what
@@ -4924,6 +4968,78 @@ fn files_after_one_that_cant_be_strict_load_as_written() {
         out.contains("note: 0 files run as strict (worker)"),
         "{out}"
     );
+}
+
+/// Reading through the config's files is half of a small site's config load: each sloppy file is
+/// parsed once for it, not once more to check the strict text V8 compiles anyway (#1086).
+#[test]
+fn each_file_looked_at_ahead_of_the_config_is_parsed_once() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "helper.js",
+            "module.exports = function (s) { return '<' + s + '>'; };\n",
+        ),
+        (
+            "other.js",
+            "module.exports = function () { return this && this.x; };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const tag = require('./helper.js');\nrequire('./other.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("3 files run as strict (worker)"), "{out}");
+    let looked = out
+        .lines()
+        .find(|l| l.contains("looked ahead of the config"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(looked.ends_with(" 3 parses"), "{looked}\n{out}");
+}
+
+/// Code strict mode refuses to compile stays as written: V8 alone says so (#1086).
+#[test]
+fn a_file_strict_mode_cant_compile_loads_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "var n = 010;",
+        "var s = '\\07';",
+        "function f(a, a) {}",
+        "var x = 1; delete x;",
+        "var interface = 1;",
+    ] {
+        let helper =
+            format!("{code}\nmodule.exports = function (s) {{ return '<' + s + '>'; }};\n");
+        let t = site(&[
+            ("helper.js", &helper),
+            (
+                ".eleventy.js",
+                "'use strict';\nconst tag = require('./helper.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            ),
+            ("src/index.njk", "{{ 'a' | tag | safe }}"),
+        ]);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(
+            out.contains("helper.js is not in strict mode"),
+            "{code}: {out}"
+        );
+    }
 }
 
 /// The files of #1097: `lib/sloppy.js` runs as strict, and its `probe` throws an error only
@@ -5235,7 +5351,7 @@ fn a_directive_without_a_semicolon_is_known_without_parsing_the_file() {
         .collect();
     files.push((
         "node_modules/strict/index.js".into(),
-        format!("'use strict'\n{loads}const vm = require('vm')\nexports.mark = function (v) {{ return m0.f0(v) + 1 }}\n"),
+        format!("'use strict'\n{loads}require('node:inspector/promises')\nexports.mark = function (v) {{ return m0.f0(v) + 1 }}\n"),
     ));
     files.push((
         ".eleventy.js".into(),
@@ -5252,7 +5368,10 @@ fn a_directive_without_a_semicolon_is_known_without_parsing_the_file() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
-    assert!(out.contains("the site's code loads node:vm"), "{out}");
+    assert!(
+        out.contains("the site's code loads node:inspector/promises"),
+        "{out}"
+    );
     let parses = parses(&out);
     assert!(parses <= 5, "{parses} parses: {out}");
 }
@@ -5472,7 +5591,7 @@ fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
         "new (load('node:vm').Script)('1');",
         "new (load('node:vm').Script.prototype.constructor)('1');",
         "process.getBuiltinModule('node:vm').runInNewContext('1');",
-        "load('node:v8');",
+        "load('node:v8').serialize(1);",
     ] {
         let t = config_after_sloppy_file(&format!("const load = (id) => require(id);\n{code}"));
         let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
@@ -5499,9 +5618,14 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
             "helper.js",
             "const made = {};\nmodule.exports = function (s) { return made[s] || (made[s] = '<' + s + '>'); };\n",
         ),
+        // Strict mode would change it, so the build walks from where it loads.
+        (
+            "legacy.js",
+            "module.exports = (function (a) { return arguments[0]; })(1);\n",
+        ),
         (
             ".eleventy.js",
-            "const tag = require('./helper.js');\nrequire(['node:vm'][0]);\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            "const tag = require('./helper.js');\nrequire(['./legacy.js'][0]);\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
         ),
         ("src/a.njk", "{{ 'a' | tag | safe }}"),
         ("src/b.njk", "{{ 'b' | tag | safe }}"),
@@ -5526,7 +5650,7 @@ fn a_walking_builds_replay_check_does_not_watch_the_config_load() {
     let t = site(&[
         (
             ".eleventy.js",
-            "require('node:vm');\nconst made = {};\nfor (let i = 0; i < 300; i++) { try { throw new Error('caught'); } catch {} }\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', (s) => made[s] || (made[s] = '<' + s + '>'));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            "require('node:inspector/promises');\nconst made = {};\nfor (let i = 0; i < 300; i++) { try { throw new Error('caught'); } catch {} }\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', (s) => made[s] || (made[s] = '<' + s + '>'));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
         ),
         ("src/a.njk", "{{ 'a' | tag | safe }}"),
         ("src/b.njk", "{{ 'b' | tag | safe }}"),

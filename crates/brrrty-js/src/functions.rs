@@ -49,6 +49,18 @@ pub enum This<'a> {
     Opaque(&'static str),
 }
 
+impl This<'_> {
+    /// What a `SafeString` the function returns becomes, as a request to Node names it: a Nunjucks
+    /// template keeps it safe, Liquid writes its text, any other caller refuses it.
+    pub fn safe_string(&self) -> &'static str {
+        match self {
+            This::Nunjucks(n) if n.kind != VarsThis::LiquidFilter => "keep",
+            This::Nunjucks(_) | This::Guarded(..) => "text",
+            This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
+        }
+    }
+}
+
 /// What a refusal says when a function read `this.ctx` and none was sent.
 pub const NEEDS_CTX: &str = "\u{1}needs-ctx";
 
@@ -355,7 +367,8 @@ thread_local! {
 }
 
 /// The call that just returned is of a function proven to use only its arguments, but for what it
-/// keeps from files, and such a file may be the build's own: its result isn't to be remembered.
+/// keeps from files, and such a file may be the build's own, or it read the clock: its result isn't to
+/// be remembered.
 pub fn note_unsettled() {
     UNSETTLED.with(|n| n.set(n.get() + 1));
 }

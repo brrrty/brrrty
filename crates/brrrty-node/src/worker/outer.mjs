@@ -5,7 +5,12 @@
 //   another value. What that function does is for pure.mjs to prove;
 // - a table: a `const` that holds an object or a list of such values, which nothing changes. Either it
 //   is frozen, or it was written out right there and the file does no more with it than read a member,
-//   so no other code can have it.
+//   so no other code can have it;
+// - a regex: a `const` that is one written out right there, without a flag that has it remember where
+//   it was, and with which the file only tests texts;
+// - Nunjucks's `SafeString`, or an object it is reached through: what it makes holds the text alone;
+// - Luxon's `DateTime`: what it makes never changes, and follows from what it is given, Luxon's settings,
+//   the time zone and the clock (see `isLuxon`).
 //
 // Two things are needed for that. V8 knows what each name around a closure holds now (`[[Scopes]]`),
 // but not how it was declared, nor what else is done with it. The script's text says that, once it is
@@ -274,6 +279,192 @@ function isTable(object, name, uses, declared, script) {
   return !script.uses.loose.has(name);
 }
 
+// Whether all that the code in `node` does with `name`, whichever variable it means there, is to declare
+// it and to call `name.test(...)`.
+function onlyTests(node, name) {
+  if (node.type === "Identifier") return node.name !== name;
+  let left = childNodes(node);
+  if (node.type === "VariableDeclarator" && node.id.name === name) left = node.init ? [node.init] : [];
+  else if (node.type === "ExportNamedDeclaration" && node.declaration?.declarations?.some((d) => namesIn(d.id).includes(name))) return false;
+  else if (node.type === "CallExpression" && isTest(node.callee, name)) left = node.arguments;
+  else if (node.type === "MemberExpression" && !node.computed) left = [node.object];
+  else if (["Property", "MethodDefinition", "PropertyDefinition"].includes(node.type) && !node.computed) left = node.value ? [node.value] : [];
+  return left.every((c) => onlyTests(c, name));
+}
+
+const isTest = (callee, name) => callee.type === "MemberExpression" && !callee.computed && callee.object.type === "Identifier" && callee.object.name === name && callee.property.name === "test";
+
+// Whether the regex a function's outer name holds is the same in every call (arguments as `isTable`'s).
+// (`g` and `y` go on from the last match.)
+function isSteadyRegex(regex, name, uses, declared, script) {
+  if (declared.kind !== "const" || !declared.init?.regex || /[gy]/.test(declared.init.regex.flags)) return false;
+  if (uses.size !== 1 || !uses.has(".test()")) return false;
+  if (Object.getPrototypeOf(regex) !== RegExp.prototype || Reflect.ownKeys(regex).some((k) => k !== "lastIndex")) return false;
+  return onlyTests(script.tree, name);
+}
+
+// The `SafeString` of the Nunjucks that 11ty loads (main.mjs puts it here).
+let nunjucksSafeString = () => undefined;
+// The members through which the functions proven so far reach it, with what each held: `[object, key,
+// value]`. Another value put in the place of one is found after the call that does.
+const safeStringsAt = [];
+const safeStringReplaced = () => safeStringsAt.some(([object, key, value]) => Object.getOwnPropertyDescriptor(object, key)?.value !== value);
+
+// Whether all a function does with its outer name is `new` of Nunjucks's `SafeString`, which is `value`
+// or a member of it.
+function makesSafeStrings(value, uses, declared) {
+  const SafeString = nunjucksSafeString();
+  if (declared.kind !== "const" || typeof SafeString !== "function") return false;
+  const found = [];
+  for (const use of uses) {
+    const [made, ...keys] = use.split(".");
+    if (made !== "new") return false;
+    let at = value;
+    for (const key of keys) {
+      const d = at !== null && typeof at === "object" && !utilTypes.isProxy(at) ? Object.getOwnPropertyDescriptor(at, key) : undefined;
+      if (d === undefined || !Object.hasOwn(d, "value")) return false;
+      found.push([at, key, d.value]);
+      at = d.value;
+    }
+    if (at !== SafeString) return false;
+  }
+  for (const [object, key, was] of found) if (!safeStringsAt.some((s) => s[0] === object && s[1] === key)) safeStringsAt.push([object, key, was]);
+  return true;
+}
+
+// Luxon's `DateTime`, where a proof relies on it: `{ Settings, settings, members }`, what its settings
+// and the members of its classes were then. Null for a class that isn't Luxon's own.
+const luxons = new Map();
+const LUXON_SETTINGS = ["now", "defaultZone", "defaultLocale", "defaultNumberingSystem", "defaultOutputCalendar", "defaultWeekSettings", "twoDigitCutoffYear", "throwOnInvalid"];
+const LUXON_FILE = /[\\/]node_modules[\\/]luxon[\\/]/;
+
+// What the module `DateTime` is from exports, if that is the site's Luxon.
+function luxonOf(DateTime) {
+  const isIt = (made) => made !== null && typeof made === "object" && !utilTypes.isProxy(made) && made.DateTime === DateTime;
+  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return loaded.exports;
+  // One that was imported. (Node before 22.12 has no way to ask for it here.)
+  const require = createRequire(path.join(root, "brrrty-resolve.js"));
+  const main = require.resolve("luxon");
+  const dir = main.slice(0, main.search(LUXON_FILE)) + LUXON_FILE.exec(main)[0];
+  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  const made = createRequire(main)(path.join(dir, exports["."].import));
+  return isIt(made) ? made : undefined;
+}
+
+// The members of the class `made`, or null when one isn't from the class's own text.
+function ownMembers(made) {
+  const text = Function.prototype.toString.call(made);
+  const found = [];
+  for (const object of [made, made.prototype]) {
+    for (const key of Reflect.ownKeys(object)) {
+      const d = Object.getOwnPropertyDescriptor(object, key);
+      for (const f of [d.value, d.get, d.set]) {
+        if (typeof f === "function" && f !== made && !text.includes(Function.prototype.toString.call(f))) return null;
+      }
+      found.push([object, key, d]);
+    }
+  }
+  return found;
+}
+
+function sameSetting(a, b) {
+  if (a === b) return true;
+  // (A fixed offset is made anew each time it is asked for.)
+  return a !== null && b !== null && typeof a === "object" && typeof b === "object" && a.type === "fixed" && b.type === "fixed" && a.equals(b);
+}
+
+const sameSettings = ({ Settings, settings }) => LUXON_SETTINGS.every((key, i) => sameSetting(Settings[key], settings[i]));
+
+// A script of the site's that names Luxon's settings may change them in any call.
+const namesSettings = () => [...scriptTexts.values(), ...[...scriptsRead.values()].map((s) => s?.text)].some((text) => typeof text === "string" && /\bSettings\b/.test(text) && text.includes("luxon"));
+
+function readLuxon(DateTime) {
+  const made = luxonOf(DateTime);
+  if (made === undefined) return null;
+  const { Settings } = made;
+  // One that reads another clock.
+  if (!/^\(\)\s*=>\s*Date\.now\(\)$/.test(Function.prototype.toString.call(Settings.now))) return null;
+  const members = [];
+  for (const one of Object.values(made)) {
+    if (typeof one !== "function") continue;
+    const own = ownMembers(one);
+    if (own === null) return null;
+    members.push(...own);
+  }
+  const luxon = { Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
+  return sameSettings(luxon) ? luxon : null;
+}
+
+// Whether `value` is the `DateTime` of the site's Luxon, and all a function does with that outer name is
+// to call its methods and read its formats (`DateTime.DATE_MED`). Its objects can't be changed, and a
+// call that reads the clock shows that it did (`ambient` of main.mjs), so its result isn't remembered.
+function isLuxon(value, uses, declared) {
+  if (typeof value !== "function" || value.name !== "DateTime" || !["const", "import"].includes(declared.kind)) return false;
+  if (!luxons.has(value)) {
+    let luxon = null;
+    try {
+      luxon = readLuxon(value);
+    } catch {
+      // Not as Luxon is.
+    }
+    luxons.set(value, luxon);
+  }
+  const luxon = luxons.get(value);
+  if (luxon === null || !sameSettings(luxon) || namesSettings()) return false;
+  return [...uses].every((use) => {
+    const [, key, call] = /^\.([\w$]+)(\(\))?$/.exec(use) ?? [];
+    const d = key === undefined ? undefined : Object.getOwnPropertyDescriptor(value, key);
+    return d !== undefined && (call === undefined ? d.get !== undefined : typeof d.value === "function");
+  });
+}
+
+// Luxon reads the clock for every text it is given: for what the text leaves out, and for the offset the
+// zone has now, its first guess at the one of that date. A text with the whole date leaves nothing out.
+const WHOLE_DATE = /^\d{4}-\d\d-\d\d/;
+const FROM_TEXT = ["fromISO", "fromSQL"];
+
+// Runs `run`, a call of a proven function that may use Luxon, with that guess made for the same time in
+// every call: only what follows the time now counts as a read of the clock.
+function withWholeDates(run) {
+  const were = [];
+  for (const [DateTime, luxon] of luxons) {
+    if (luxon === null) continue;
+    luxon.fromText ??= FROM_TEXT.filter((key) => Object.getOwnPropertyDescriptor(DateTime, key)?.writable).map((key) => {
+      const real = DateTime[key];
+      const standIn = function (...args) {
+        const read = () => Reflect.apply(real, this, args);
+        return typeof args[0] === "string" && WHOLE_DATE.test(args[0]) ? atFixedTime(read) : read();
+      };
+      return { key, real, standIn };
+    });
+    for (const { key, real, standIn } of luxon.fromText) {
+      if (DateTime[key] !== real) continue;
+      DateTime[key] = standIn;
+      were.push([DateTime, key, real]);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    for (const [DateTime, key, real] of were) DateTime[key] = real;
+  }
+}
+
+// What of a Luxon a proof relies on isn't as it was, if anything. `all`: its classes' members too, which
+// takes too long after every call.
+function luxonChanged(all) {
+  for (const luxon of luxons.values()) {
+    if (luxon === null) continue;
+    if (!sameSettings(luxon)) return "settings";
+    if (!all) continue;
+    for (const [object, key, was] of luxon.members) {
+      const d = Object.getOwnPropertyDescriptor(object, key);
+      if (d === undefined || d.value !== was.value || d.get !== was.get) return "classes";
+    }
+  }
+  return null;
+}
+
 // Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
 // do, where later ones give no value. Found out the first time it matters.
 let uninitializedReadsAsUndefined;
@@ -305,15 +496,23 @@ function readsAsUndefined(ask, own) {
 function helpersAround(fn, names, inside = undefined) {
   return lookAround(fn, new Set(names.keys()), ({ held, declared, script }) => {
     const helpers = [];
+    helpers.usesLuxon = false;
     for (const [name, uses] of names) {
       const how = declared.get(name);
       const value = held.get(name);
       if (inside !== undefined && !encloses(how.holder, inside)) return null;
+      if (held.has(name) && makesSafeStrings(value, uses, how)) continue;
+      if (held.has(name) && isLuxon(value, uses, how)) {
+        helpers.usesLuxon = true;
+        continue;
+      }
       if (typeof value === "function") {
         if (how.kind === "function") script.uses ??= usesIn(script.tree);
         const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);
         if (!same || uses.size !== 1 || !uses.has("call")) return null;
         helpers.push(value);
+      } else if (utilTypes.isRegExp(value)) {
+        if (!isSteadyRegex(value, name, uses, how, script)) return null;
       } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
     }
     return helpers;
@@ -323,15 +522,13 @@ function helpersAround(fn, names, inside = undefined) {
 // Whether the node `outer` is `inner` or holds it.
 const encloses = (outer, inner) => outer.start <= inner.start && inner.end <= outer.end;
 
-// What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
-// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
-// of that isn't known.
-function lookAround(fn, names, then) {
-  const acorn = acornParser();
-  if (acorn === null) return null;
+// What `then` makes of what the inspector knows of `fn`. It gets the `session`, `ask(method, params)`,
+// `own(id)`, the properties of the object with that id, and `inner(name)`, an inside of `fn` such as
+// `[[Scopes]]`.
+// Null when it can't be asked. None of this runs code of the site.
+function inspectFunction(fn, then) {
   let session;
   try {
-    const src = Function.prototype.toString.call(fn);
     session = new InspectorSession();
     session.connect();
     // Answered before `post` returns, in the thread the session is for.
@@ -346,6 +543,48 @@ function lookAround(fn, names, then) {
     const { objectId } = ask("Runtime.evaluate", { expression: "globalThis.__brrrtyFunction" }).result;
     const own = (id) => ask("Runtime.getProperties", { objectId: id, ownProperties: true });
     const inner = (name) => own(objectId).internalProperties.find((p) => p.name === name).value;
+    return then({ session, ask, own, inner });
+  } catch {
+    return null;
+  } finally {
+    delete globalThis.__brrrtyFunction;
+    try {
+      session?.disconnect();
+    } catch {
+      // Nothing to disconnect.
+    }
+  }
+}
+
+// Whether `name`, which `fn` uses and doesn't declare, is a member of the global object to it. V8 keeps
+// each name around a function that it uses, so one declared nearer is among those. False where that
+// isn't certain.
+function meansGlobal(fn, name) {
+  // Code of `node:vm` can have another global object than this one, with a `Function` of its own.
+  if (Object.getPrototypeOf(fn) !== Function.prototype) return false;
+  const known = inspectFunction(fn, ({ own, inner }) => {
+    for (const { value: scope } of own(inner("[[Scopes]]").objectId).result) {
+      if (!scope?.objectId) continue;
+      // The last.
+      if (scope.description === "Global") return true;
+      // (With the name of the function it is in.) The object may have `name`, now or later.
+      if (scope.description.startsWith("With Block")) return false;
+      // (`arguments` is kept for a function with an `eval` in it, which can declare the name later.)
+      if (own(scope.objectId).result.some((p) => p.name === name || p.name === "arguments")) return false;
+    }
+    return false;
+  });
+  return known === true;
+}
+
+// What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
+// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
+// of that isn't known.
+function lookAround(fn, names, then) {
+  const acorn = acornParser();
+  if (acorn === null) return null;
+  return inspectFunction(fn, ({ session, ask, own, inner }) => {
+    const src = Function.prototype.toString.call(fn);
     // The functions and objects themselves, by name.
     const held = new Map();
     const left = new Set(names);
@@ -380,16 +619,7 @@ function lookAround(fn, names, then) {
     const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names);
     if (!declared || !unsure.every((name) => declared.get(name).kind === "const" && declared.get(name).hasItsValue())) return null;
     return then({ held, declared, script });
-  } catch {
-    return null;
-  } finally {
-    delete globalThis.__brrrtyFunction;
-    try {
-      session?.disconnect();
-    } catch {
-      // Nothing to disconnect.
-    }
-  }
+  });
 }
 
 function readScript(acorn, text) {

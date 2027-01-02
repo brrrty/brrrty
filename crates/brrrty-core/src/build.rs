@@ -586,6 +586,8 @@ struct Virtual {
     data: Data,
     /// A feed's own template, which Brrrty renders itself.
     feed: Option<Arc<FeedTemplate>>,
+    /// Its place among the virtual templates, in the order they were added.
+    added: usize,
 }
 
 /// What every page shares while loading.
@@ -980,7 +982,7 @@ fn js_template_data(d: &brrrty_js::runtime::Decoded, shown: &Path) -> Result<Dat
 fn unread_virtual_template(shown: &Path, ext: &str) -> Problem {
     Problem::error(
         codes::JS_TEMPLATE_INVALID,
-        format!("a virtual template (`addTemplate`) of the `{ext}` extension, which aliases `11ty.js` or imports its files: 11ty writes its content as it is, and Brrrty can't yet"),
+        format!("a virtual template (`addTemplate`) of the `{ext}` extension, which aliases `11ty.js` or imports its files: 11ty doesn't read its content as text, and Brrrty can't follow that yet"),
     )
     .with_path(shown)
     .with_help("put the template in a file")
@@ -1047,9 +1049,11 @@ fn load_js_templates(
             continue;
         }
         let loaded = match config.custom_extension(rel) {
-            // 11ty writes the content of a virtual template of a `11ty.js` alias (or of an
-            // entry that imports its files) as it is. Text no engine would change is left to
-            // the render below; the rest is refused.
+            // Written as it is: nothing to load.
+            Some(c) if c.writes_virtual && virtuals.contains_key(rel) => continue,
+            // 11ty gives the `compile` of any other `11ty.js` alias (or of an entry that
+            // imports its files) the content of a virtual template unread. Text no engine
+            // would change is left to the render below; the rest is refused.
             Some(c) if !c.reads_text && virtuals.contains_key(rel) => {
                 let content = &virtuals[rel].content;
                 if content.contains("{{") || content.contains("{%") {
@@ -1987,8 +1991,13 @@ fn load_page_inner(
             })?
         }
     };
+    // A virtual template 11ty writes as it is has no front matter to split off.
+    let as_written = virt.is_some_and(|f| f.feed.is_none())
+        && js.is_none()
+        && custom_of(shared, rel).is_some_and(|c| c.writes_virtual);
     let (mut front, body) = match js {
         Some(t) => (t.data.clone(), ""),
+        None if as_written => (Data::new(), text.as_str()),
         None => {
             split_front_matter_js(&text, shared.front_js, &full).map_err(|p| p.with_path(&shown))?
         }
@@ -1996,8 +2005,10 @@ fn load_page_inner(
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
     let excerpted = match (shared.excerpt, js) {
-        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
-            .map_err(|p| p.with_path(&shown))?,
+        (Some(opts), None) if !as_written => {
+            crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
+                .map_err(|p| p.with_path(&shown))?
+        }
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);
@@ -2212,6 +2223,7 @@ fn load_page_inner(
     };
     // What 11ty's `getKey` gives for the file, without an override: an extension's own name.
     let custom_syntax = || custom.map(|c| c.name.clone());
+    let own_name = || custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone());
     let mut js_text = None;
     let (mut engines, syntax, js_data_engine) = match (js, over) {
         (Some(t), Some(over)) => {
@@ -2229,6 +2241,27 @@ fn load_page_inner(
         (None, over) => match (pre, over) {
             (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
             (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+            (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
+            // An override renders the whole text. Computed strings come first, so which
+            // engine they get depends on what 11ty rendered before them.
+            (_, Some(over)) if as_written => {
+                let mut computed = Vec::new();
+                if let Some(v) = data.get("eleventyComputed") {
+                    template_strings("eleventyComputed", v, None, &mut computed);
+                }
+                if let Some((key, _, _)) = computed.first() {
+                    return Err(Problem::error(
+                        codes::TEMPLATE_ENGINE_UNSUPPORTED,
+                        format!("`templateEngineOverride` on a virtual template of an `11ty.js` alias with a computed string (`{key}`), which Brrrty doesn't follow yet"),
+                    )
+                    .with_path(&shown)
+                    .with_help("Remove `templateEngineOverride` from this template's data."));
+                }
+                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                let data_engine = DataEngine::js_overridden(over, shared.template_engines)
+                    .map_err(over_problem)?;
+                (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
+            }
             (_, Some(over)) if custom.is_some() => {
                 let (engines, syntax) = override_engines(over).map_err(over_problem)?;
                 let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
@@ -2649,7 +2682,7 @@ fn load_page_inner(
                 &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
             )
         },
-        added_last: virt.is_some(),
+        added_last: virt.map(|v| v.added),
         unplaced,
         engine,
     };
@@ -4390,6 +4423,10 @@ fn collect_waiting<T: Send>(
     pages: impl ParallelIterator<Item = T>,
     calls: Option<Arc<JsCalls>>,
 ) -> Vec<T> {
+    on_waiting_threads(calls, || pages.collect())
+}
+
+fn on_waiting_threads<T: Send>(calls: Option<Arc<JsCalls>>, run: impl FnOnce() -> T + Send) -> T {
     let threads = rayon::current_num_threads();
     let pool = (threads > 1).then(|| {
         rayon::ThreadPoolBuilder::new()
@@ -4398,13 +4435,55 @@ fn collect_waiting<T: Send>(
             .build()
     });
     let Some(Ok(pool)) = pool else {
-        return pages.collect();
+        return run();
     };
     pool.broadcast(|_| JsCalls::install_here(calls.clone()));
-    let out = pool.install(|| pages.collect());
+    let out = pool.install(run);
     // The threads end by themselves, some time later: none may still hold the runtime then.
     pool.broadcast(|_| JsCalls::install_here(None));
     out
+}
+
+/// [`collect_waiting`] of `run` over the pages `first` and `rest`, each with its place in what comes
+/// back. `rest` starts once every page of `first` has called what `run` is given, or is done.
+/// Nothing blocks until then: a thread that did could hold up the very page it waits for.
+fn collect_first<U: Send>(
+    first: Vec<(usize, usize)>,
+    rest: Vec<(usize, usize)>,
+    calls: Option<Arc<JsCalls>>,
+    run: impl Fn(usize, &dyn Fn()) -> U + Sync,
+) -> Vec<U> {
+    let left = std::sync::atomic::AtomicUsize::new(first.len());
+    let out = Mutex::new(Vec::with_capacity(first.len() + rest.len()));
+    let (left, out, rest, run) = (&left, &out, &rest, &run);
+    on_waiting_threads(calls, || {
+        rayon::scope_fifo(|s| {
+            for (at, page) in first {
+                s.spawn_fifo(move |s| {
+                    let told = std::cell::Cell::new(false);
+                    let passed = || {
+                        if told.replace(true)
+                            || left.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) != 1
+                        {
+                            return;
+                        }
+                        for &(at, page) in rest {
+                            s.spawn_fifo(move |_| {
+                                let made = run(page, &|| ());
+                                lock(out).push((at, made));
+                            });
+                        }
+                    };
+                    let made = run(page, &passed);
+                    passed();
+                    lock(out).push((at, made));
+                });
+            }
+        });
+    });
+    let mut out = std::mem::take(&mut *lock(out));
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, made)| made).collect()
 }
 
 /// Build the site described by `opts`.
@@ -4492,6 +4571,16 @@ pub fn build(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildRepor
     build_with(opts, markdown, Mode::default())
 }
 
+/// [`build`], for a process that ends after it. The pages' data isn't freed: with a large computed
+/// value on every page that takes over a second, and the end of the process does it at once.
+pub fn build_last(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildReport {
+    let mode = Mode {
+        last: true,
+        ..Mode::default()
+    };
+    build_with(opts, markdown, mode)
+}
+
 /// Build the site described by `opts` the way `brrrty doctor` looks at it:
 /// the report is what [`build`] reports, plus a [`crate::Survey`] of every
 /// refusal per template, including the ones a plain build stops before
@@ -4504,6 +4593,7 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
         Mode {
             survey: true,
             dry_run,
+            last: false,
         },
     )
 }
@@ -4945,6 +5035,7 @@ fn build_once(
     engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
     engine.set_exp_truthiness(brrrty_js::liquidjs_exp_truthiness(&root));
     engine.set_truncation(brrrty_js::liquidjs_truncation(&root));
+    engine.set_sizing(brrrty_js::liquidjs_sizing(&root));
     engine.set_default_zone(
         opts.config
             .date_time_zone
@@ -5421,10 +5512,13 @@ fn build_once(
     let on_disk: HashSet<PathBuf> = loadable
         .iter()
         .chain(&discovery.unsupported)
+        // A format `templateFormats` lists but no engine builds is a file 11ty's check sees too.
+        .chain(&discovery.copies)
         .cloned()
         .collect();
-    // 11ty warns about a virtual template in a format the project doesn't list and builds nothing
-    // for it. A file at that path isn't a template either: 11ty copies it as it is.
+    // 11ty warns about a virtual template in a format the project doesn't list, or that no engine
+    // builds, and builds nothing for it. A file at an unlisted path isn't a conflict: 11ty copies
+    // it as it is.
     let mut unlisted = |rel: &Path, report: &mut BuildReport| {
         let name = rel.file_name().unwrap_or_default().to_string_lossy();
         if crate::discover::template_kind(&opts.config, &name).is_some() {
@@ -5438,21 +5532,38 @@ fn build_once(
         if copied && !discovery.copies.iter().any(|c| c == rel) {
             discovery.copies.push(rel.to_path_buf());
         }
+        let (why, help) = if opts.config.is_copy_extension(&name) {
+            (
+                format!(
+                    "no engine builds its format, though the project's template formats ({formats}) list it"
+                ),
+                "add an engine for the format with `addExtension`, or give the template another path",
+            )
+        } else {
+            (
+                format!("its format isn't one of the project's template formats ({formats})"),
+                "add its format to `templateFormats`, or call `addTemplateFormats`",
+            )
+        };
         report.problems.push(
             Problem::warning(
                 codes::TEMPLATE_FORMAT_UNLISTED,
                 format!(
-                    "a virtual template (`addTemplate`) isn't built: its format isn't one of the project's template formats ({formats}){}",
-                    if copied { "; the file at the same path is copied as it is" } else { "" }
+                    "a virtual template (`addTemplate`) isn't built: {why}{}",
+                    if copied {
+                        "; the file at the same path is copied as it is"
+                    } else {
+                        ""
+                    }
                 ),
             )
             .with_path(input_rel.join(rel))
-            .with_help("add its format to `templateFormats`, or call `addTemplateFormats`"),
+            .with_help(help),
         );
         true
     };
     let mut added: HashSet<PathBuf> = HashSet::new();
-    for t in &opts.config.virtual_templates {
+    for (added_at, t) in opts.config.virtual_templates.iter().enumerate() {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5498,10 +5609,12 @@ fn build_once(
                 content: t.content.clone(),
                 data: t.data.clone(),
                 feed: None,
+                added: added_at,
             },
         );
     }
-    for feed in &opts.config.feeds {
+    let feeds_at = opts.config.virtual_templates.len();
+    for (n, feed) in opts.config.feeds.iter().enumerate() {
         let rel = PathBuf::from(&feed.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5529,6 +5642,7 @@ fn build_once(
                 // With a filter of the site's own in it, Nunjucks renders the plugin's template.
                 feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
                     .then(|| feed.template.clone()),
+                added: feeds_at + n,
             },
         );
     }
@@ -7465,8 +7579,8 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    // `wait`: the last transforms don't run here.
-    let layouts = |i: usize, wait: bool| -> Ready<'_> {
+    // `wait`: the last transforms don't run here. `passed` is called when the layouts have run.
+    let layouts = |i: usize, wait: bool, passed: &dyn Fn()| -> Ready<'_> {
         let p = &prepared[i];
         crate::data::page_begins();
         let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
@@ -7711,6 +7825,7 @@ fn build_once(
             output_path: p.transform_path(&page),
             base_href: Value::Undefined,
         };
+        passed();
         let html = first_transforms(
             &opts.config,
             bundles.as_deref(),
@@ -7739,12 +7854,27 @@ fn build_once(
         .map_err(|f| transform_failed(f, shown))?;
         Ok((i, dest, html, shown.as_path(), layout_drawn))
     };
+    let has_image =
+        |i: usize| matches!(contents.content(i), Ok(Value::String(s)) if s.contains("<img"));
     let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
-        let laid = pages.par_iter().map(|&i| layouts(i, wait));
         // A posthtml plugin may wait (eleventy-img's transform does, for its images), and so may
         // the config's transforms, where they run here.
         let transforms = !wait && last_stage(&opts.config).is_some();
-        if opts.config.js_posthtml.is_some() || transforms {
+        let waits = opts.config.js_posthtml.is_some() || transforms;
+        // Images are encoded beside Node's own work, so the pages that have some get to their
+        // transforms before the others start: else the build may end with nothing to do but wait
+        // for one (a page's every call waits behind what the other pages keep Node busy with). In
+        // 11ty all pages are on their way together. A single render thread keeps to 11ty's order.
+        if waits && rayon::current_num_threads() > 1 {
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (pages.iter().copied().enumerate()).partition(|&(_, i)| has_image(i));
+            if !first.is_empty() && !rest.is_empty() {
+                let run = |i, passed: &dyn Fn()| layouts(i, wait, passed);
+                return collect_first(first, rest, js_calls.clone(), run);
+            }
+        }
+        let laid = pages.par_iter().map(|&i| layouts(i, wait, &|| ()));
+        if waits {
             collect_waiting(laid, js_calls.clone())
         } else {
             laid.collect()
@@ -8743,6 +8873,19 @@ fn build_once(
             templates,
             js_keys,
             unrun_handlers,
+        });
+    }
+    // One that may be made again in this process makes room for the next.
+    if mode.last && !report.has_errors() && !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+        // A list or object that is still held is never freed, nor is what it holds.
+        for p in &prepared {
+            std::mem::forget(p.data.clone());
+        }
+        std::mem::forget((page_collections.clone(), page_items.clone()));
+        remade.never_free();
+        crate::trace::note(|| {
+            let pages = prepared.len();
+            format!("the data of {pages} pages is left for the process to end with")
         });
     }
     report

@@ -1433,10 +1433,11 @@ fn a_virtual_page_goes_through_a_custom_template_engine() {
     );
 }
 
-/// 11ty writes the content of a virtual template of a `11ty.js` alias as it is
-/// (`probes/1343-alias`). Brrrty refuses one whose text it would render.
+/// 11ty writes the content of a virtual template of a `11ty.js` alias as it is: a front matter
+/// block is part of it and no data, and permalinks and computed strings aren't rendered
+/// (11ty 3.1.8, brrrty/corpus `probes/1343-alias` and `probes/1725-raw`).
 #[test]
-fn a_virtual_template_of_a_javascript_alias_is_not_rendered_as_liquid() {
+fn a_virtual_template_of_a_javascript_alias_is_written_as_it_is() {
     if !has_node() {
         return;
     }
@@ -1444,6 +1445,128 @@ fn a_virtual_template_of_a_javascript_alias_is_not_rendered_as_liquid() {
   c.addTemplateFormats("x");
   c.addExtension("x", { key: "11ty.js" });
   c.addTemplate("v.x", "module.exports = () => '{{ page.url }}';", {});
+  c.addTemplate("fm.x", "---\ntitle: t\nlayout: l.njk\npermalink: /no/\n---\nplain {{ title }} {% if %}", {});
+  c.addTemplate("perm.x", "plain", { permalink: "/p/{{ title }}.html", title: "T" });
+  c.addTemplate("comp.x", "{{ a }}", { a: "A", layout: "l.njk", eleventyComputed: { b: "{{ a }}" } });
+  c.addTemplate("over.x", "---\ntitle: t\n---\n{{ a }}", { templateEngineOverride: "njk", a: "over", layout: "s.njk" });
+  c.addTemplate("syn.x", "s", { layout: "s.njk" });
+  c.addTemplate("empty.x", "", {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.md", "md\n"),
+        (
+            "src/_includes/l.njk",
+            "<l>{{ content | safe }}|{{ title }}|{{ b }}</l>\n",
+        ),
+        (
+            "src/_includes/s.njk",
+            "{{ page.templateSyntax }}|{{ content | safe }}\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    for (path, expected) in [
+        ("v/index.html", "module.exports = () => '{{ page.url }}';"),
+        (
+            "fm/index.html",
+            "---\ntitle: t\nlayout: l.njk\npermalink: /no/\n---\nplain {{ title }} {% if %}",
+        ),
+        ("p/{{ title }}.html", "plain"),
+        ("comp/index.html", "<l>{{ a }}||{{ a }}</l>\n"),
+        ("over/index.html", "njk|---\ntitle: t\n---\nover\n"),
+        ("syn/index.html", "x|s\n"),
+        ("empty/index.html", ""),
+    ] {
+        assert_eq!(
+            fs::read_to_string(out.join(path)).unwrap_or_else(|e| panic!("{path}: {e}")),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// A `templateEngineOverride` on a virtual template of a `11ty.js` alias renders its permalink
+/// too, wherever both come from, and `page.templateSyntax` is the extension's name when the
+/// override names no engine (11ty 3.1.8, brrrty/corpus `probes/1768b-*` and `probes/1725b-*`).
+#[test]
+fn an_overridden_virtual_alias_template_renders_its_permalink() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("x");
+  c.addExtension("x", { key: "11ty.js" });
+  const overrides = { njk: "njk", liquid: "liquid", md: "md", njkmd: "njk,md", liquidmd: "liquid,md",
+    html: "html", js: "11ty.js", jsmd: "11ty.js,md", no: false, nul: null, empty: "" };
+  for (const [name, templateEngineOverride] of Object.entries(overrides)) {
+    c.addTemplate(name + ".x", "plain", { title: "D", templateEngineOverride, layout: "s.njk", permalink: "/" + name + "/{{ title }}.html" });
+  }
+  c.addTemplate("d/op.x", "plain", { title: "D" });
+  c.addTemplate("pg.x", "plain", { templateEngineOverride: "njk", list: [1, 2], pagination: { data: "list", size: 1, alias: "i" }, permalink: "/pg/{{ i }}.html" });
+  c.addTemplate("comment.x", "plain", { templateEngineOverride: "njk", permalink: "/comment/{# c #}x.html" });
+  c.addTemplate("none.x", "plain", { templateEngineOverride: "11ty.js", permalink: "" });
+  c.addTemplate("fn.x", "plain", { templateEngineOverride: "njk", permalink: () => "/fn/{{ title }}.html" });
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.md", "md\n"),
+        (
+            "src/d/d.json",
+            r#"{"permalink":"/dir/{{ title }}.html","templateEngineOverride":"njk"}"#,
+        ),
+        (
+            "src/_includes/s.njk",
+            "{{ page.templateSyntax }}|{{ content | safe }}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    let wrong: Vec<String> = [
+        ("njk/D.html", "njk|plain"),
+        ("liquid/D.html", "liquid|plain"),
+        ("md/D.html", "md|<p>plain</p>\n"),
+        ("njkmd/D.html", "njk,md|<p>plain</p>\n"),
+        ("liquidmd/D.html", "liquid,md|<p>plain</p>\n"),
+        ("html/{{ title }}.html", "|plain"),
+        ("js/{{ title }}.html", "11ty.js|plain"),
+        ("jsmd/D.html", "11ty.js,md|<p>plain</p>\n"),
+        ("no/{{ title }}.html", "x|plain"),
+        ("nul/{{ title }}.html", "x|plain"),
+        ("empty/{{ title }}.html", "x|plain"),
+        ("dir/D.html", "plain"),
+        ("comment/x.html", "plain"),
+        ("none/index.html", "plain"),
+        ("pg/1.html", "plain"),
+        ("pg/2.html", "plain"),
+        ("fn/{{ title }}.html", "plain"),
+    ]
+    .into_iter()
+    .filter_map(|(path, expected)| {
+        let got = fs::read_to_string(out.join(path)).ok();
+        (got.as_deref() != Some(expected)).then(|| format!("{path}: {got:?}, not {expected:?}"))
+    })
+    .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// With a `templateEngineOverride`, the first string 11ty renders decides the engine of the
+/// rest, so a computed string is refused, as on a file.
+#[test]
+fn a_computed_string_of_an_overridden_virtual_alias_template_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("x");
+  c.addExtension("x", { key: "11ty.js" });
+  c.addTemplate("v.x", "p", { templateEngineOverride: "njk", eleventyComputed: { b: "{{ 1 }}" } });
   return { templateFormats: ["md"], dir: { input: "src" } };
 };
 "##;
@@ -2787,5 +2910,101 @@ fn an_added_js_extension_does_not_hide_a_js_template_from_the_order_check() {
             !o.status.success() && out.contains("js-data-impure"),
             "{ext}: {out}"
         );
+    }
+}
+
+/// Two pages of a `.foo` file whose `compileOptions.permalink` function is `hook`. Each writes
+/// its `page.url` and `pagination.links`.
+fn hook_pages(hook: &str, front: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    compileOptions: {{ permalink: () => {hook} }},
+    compile: () => (d) => `${{d.page.url}} ${{d.pagination.links.join(",")}}`,
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let page = format!("---\npagination: {{ data: xs, size: 1 }}\nxs: [1, 2]\n{front}---\na{{}}\n");
+    site(&[("eleventy.config.js", &config), ("src/a.foo", &page)])
+}
+
+#[test]
+fn a_name_from_the_extensions_permalink_goes_in_the_page_number_folder() {
+    if !has_node() {
+        return;
+    }
+    let numbered = "(d) => `/n-${d.pagination.pageNumber}.css`";
+    // `pagination.links` is "/" and the name as spelled, so one from the root starts with two.
+    type Pages<'a> = [(&'a str, &'a str); 2];
+    let cases: [(&str, &str, Pages); 6] = [
+        (
+            numbered,
+            "",
+            [
+                ("n-0.css", "/n-0.css //n-0.css,//1/n-1.css"),
+                ("1/n-1.css", "/1/n-1.css //n-0.css,//1/n-1.css"),
+            ],
+        ),
+        (
+            "() => \"/same.css\"",
+            "",
+            [
+                ("same.css", "/same.css //same.css,//1/same.css"),
+                ("1/same.css", "/1/same.css //same.css,//1/same.css"),
+            ],
+        ),
+        (
+            "() => undefined",
+            "",
+            [
+                ("a.css", "/a.css /a.css,/1/a.css"),
+                ("1/a.css", "/1/a.css /a.css,/1/a.css"),
+            ],
+        ),
+        (
+            numbered,
+            "permalink: x.css\n",
+            [
+                ("n-0.css", "/n-0.css //n-0.css,//n-1.css"),
+                ("n-1.css", "/n-1.css //n-0.css,//n-1.css"),
+            ],
+        ),
+        // 11ty adds `index.html` to a folder name first, so the number goes inside it.
+        (
+            "() => \"/dir/\"",
+            "",
+            [
+                (
+                    "dir/index.html",
+                    "/dir/ //dir/index.html,//dir/1/index.html",
+                ),
+                (
+                    "dir/1/index.html",
+                    "/dir/1/ //dir/index.html,//dir/1/index.html",
+                ),
+            ],
+        ),
+        (
+            "() => ({ build: \"/m/o.css\" })",
+            "",
+            [
+                ("m/o.css", "/m/o.css //m/o.css,//m/1/o.css"),
+                ("m/1/o.css", "/m/1/o.css //m/o.css,//m/1/o.css"),
+            ],
+        ),
+    ];
+    for (hook, front, pages) in cases {
+        let t = hook_pages(hook, front);
+        let o = build(t.path());
+        assert!(o.status.success(), "{hook}: {}", text(&o));
+        for (path, want) in pages {
+            let got = fs::read_to_string(t.path().join("_site").join(path))
+                .unwrap_or_else(|e| panic!("{hook}: {path}: {e}"));
+            assert_eq!(got, want, "{hook}: {path}");
+        }
     }
 }

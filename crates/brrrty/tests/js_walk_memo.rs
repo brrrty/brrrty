@@ -21,12 +21,17 @@ fn has_node() -> bool {
     has
 }
 
-/// `node:vm` rules out freezing.
-const CONFIG: &str = r#"const vm = require("node:vm");
+/// `node:inspector/promises` rules out freezing.
+const CONFIG: &str = r#"const inspector = require("node:inspector/promises");
 module.exports = (c) => {
   c.addFilter("shout", (s) => s.toUpperCase());
 };
 "#;
+
+/// Looking ahead doesn't see this `node:vm`, so the build freezes and is sent back.
+const UNSEEN_VM: &str = "require(['node:vm'][0]).runInThisContext('1');
+module.exports = (c) => { c.addFilter('shout', (s) => s.toUpperCase()); };
+";
 
 fn site() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
@@ -76,12 +81,32 @@ fn a_later_build_of_a_walking_site_doesnt_look_ahead() {
     let (t, cache) = (site(), tempfile::tempdir().unwrap());
     let looks = || looks_ahead(t.path(), cache.path(), &[]);
     assert!(looks(), "the first build");
-    assert!(!looks(), "the second build");
+    for build in 2..=9 {
+        assert!(!looks(), "build {build}");
+    }
     // Now and then it looks again, then walks for twice as long.
-    assert!(looks(), "the third build");
-    assert!(!looks(), "the fourth build");
-    assert!(!looks(), "the fifth build");
-    assert!(looks(), "the sixth build");
+    assert!(looks(), "build 10");
+    for build in 11..=26 {
+        assert!(!looks(), "build {build}");
+    }
+    assert!(looks(), "build 27");
+}
+
+/// The build after an edit mustn't be the one that finds out again what the first was sent back
+/// for (#1765).
+#[test]
+fn the_builds_after_one_that_was_sent_back_arent() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    fs::write(t.path().join("eleventy.config.js"), UNSEEN_VM).unwrap();
+    let looks = || looks_ahead(t.path(), cache.path(), &[]);
+    assert!(looks(), "the first build");
+    for build in 2..=8 {
+        fs::write(t.path().join("note.md"), format!("edit {build}\n")).unwrap();
+        assert!(!looks(), "build {build}");
+    }
 }
 
 #[test]
@@ -161,8 +186,14 @@ fn a_build_sent_back_walks_with_a_cache_folder_it_cant_write() {
         assert_eq!(files.len(), 1);
         fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap()
     };
+    // As after the builds that walk: none is left.
+    let file = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+    let text = kept();
+    let mut lines: Vec<_> = text.split('\n').collect();
+    assert_eq!(lines[1], "7", "walks left: {text}");
+    lines[1] = "0";
+    fs::write(file.path(), lines.join("\n")).unwrap();
     let before = kept();
-    assert_eq!(before.lines().nth(1), Some("0"), "no walks left: {before}");
     let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     // Root writes anyway, and then there is nothing to test.

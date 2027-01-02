@@ -416,7 +416,7 @@ fn every_kind_of_write_sends_the_build_back_to_the_walk() {
             false,
         ),
         (
-            "vm: async () => typeof (await import('node:vm')).Script",
+            "vm: async () => (await import('node:vm')).runInThisContext('1')",
             &["vm"],
             false,
         ),
@@ -465,6 +465,97 @@ fn every_kind_of_write_sends_the_build_back_to_the_walk() {
                 assert!(why.contains("changes the data"), "{body}: {why}");
             }
         }
+    }
+}
+
+/// `node:vm`, `node:v8` and `node:inspector` run nothing until one of their functions is
+/// used, so loading them (11ty's core does) leaves the data's values frozen (#996).
+#[test]
+fn loading_a_module_that_runs_code_leaves_the_data_frozen() {
+    let Some(node) = node() else { return };
+    for load in [
+        "import vm from 'node:vm';",
+        "import * as vm from 'vm';",
+        "import { Script, constants } from 'node:vm';",
+        "import v8 from 'node:v8';",
+        "import inspector from 'node:inspector';",
+        "const vm = process.getBuiltinModule('node:vm');",
+    ] {
+        let t = module_site(&format!(
+            "{load}\nexport default {{ list: [1, 2], f: () => 1 }};"
+        ));
+        let (mut w, d) = begun(&node, &t);
+        assert_eq!(w.exports_frozen(), Ok(()), "{load}");
+        ok(call(&mut w, &d, "f"));
+        assert_eq!(w.verify(), JsResult::Ok(()), "{load}");
+    }
+}
+
+#[test]
+fn every_way_of_running_code_through_node_vm_sends_the_build_back() {
+    let Some(node) = node() else { return };
+    // (how the file gets it; what `run` does)
+    let cases = [
+        ("import vm from 'node:vm';", "vm.runInThisContext('1')"),
+        ("import vm from 'node:vm';", "vm.runInNewContext('1')"),
+        (
+            "import vm from 'node:vm';",
+            "vm.runInContext('1', vm.createContext({}))",
+        ),
+        ("import vm from 'node:vm';", "vm.createContext({})"),
+        (
+            "import vm from 'node:vm';",
+            "vm.createScript('1').runInThisContext()",
+        ),
+        (
+            "import vm from 'node:vm';",
+            "new vm.Script('1').runInThisContext()",
+        ),
+        (
+            "import vm from 'node:vm';",
+            "vm.compileFunction('return 1')()",
+        ),
+        (
+            "import vm from 'node:vm'; class Mine extends vm.Script {}",
+            "new Mine('1').runInThisContext()",
+        ),
+        (
+            "import vm from 'node:vm';",
+            "new (vm.Script.prototype.constructor)('1').runInThisContext()",
+        ),
+        (
+            "import vm from 'node:vm';",
+            "typeof Object.getPrototypeOf(vm.Script)",
+        ),
+        ("import vm from 'node:vm';", "typeof vm.Script.__proto__"),
+        (
+            "import vm from 'node:vm';",
+            "typeof Object.getPrototypeOf(vm.Script.prototype).constructor",
+        ),
+        (
+            "import { runInThisContext } from 'node:vm';",
+            "runInThisContext('1')",
+        ),
+        (
+            "import * as vm from 'vm'; const kept = vm.runInThisContext;",
+            "kept('1')",
+        ),
+        (
+            "const vm = process.getBuiltinModule('vm');",
+            "vm.runInThisContext('1')",
+        ),
+        (
+            "import { createRequire } from 'node:module'; const { Script } = createRequire(import.meta.url)('vm');",
+            "new Script('1').runInThisContext()",
+        ),
+    ];
+    for (load, run) in cases {
+        let t = module_site(&format!(
+            "{load}\nexport default {{ list: [1, 2], run: () => {{ try {{ {run}; }} catch {{}} return 1; }} }};"
+        ));
+        let (mut w, d) = begun(&node, &t);
+        assert_eq!(w.exports_frozen(), Ok(()), "{load} {run}");
+        assert!(asks_again(&mut w, &d, &["run"]), "{load} {run}");
     }
 }
 

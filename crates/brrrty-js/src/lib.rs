@@ -8,6 +8,7 @@ mod eleventy;
 mod eleventy_tables;
 pub mod follow;
 pub mod functions;
+mod json;
 mod loader;
 pub mod locale;
 mod number;
@@ -28,6 +29,7 @@ pub use eleventy::{
     console_format, eleventy_filters, eleventy_filters_with, slugify, url_filter_for,
     url_with_prefix,
 };
+pub use json::{json_of_bare, json_quote};
 pub use loader::{LoadError, Loader};
 pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
@@ -463,6 +465,31 @@ pub fn liquidjs_truncation(root: &std::path::Path) -> Truncation {
         Some(v) if v < [10, 30, 1] => Truncation::TrimmedUnits,
         Some(v) if v < [10, 31, 0] => Truncation::CodePoints,
         _ => Truncation::KeepsShort,
+    }
+}
+
+/// How LiquidJS measures a value and cuts a string, which changed twice
+/// (`src/filters` and `src/util/underscore.ts` at each tag).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sizing {
+    /// Before 10.31.0: the `size` filter is `(v && v.length) || 0`, and strings are UTF-16
+    /// units.
+    #[default]
+    Length,
+    /// 10.31.0: the `size` filter reads a value as `.size` does.
+    Units,
+    /// From 10.31.1: a string's size, `capitalize` and `replace` with an empty pattern work
+    /// on code points.
+    CodePoints,
+}
+
+/// The [`Sizing`] of the `liquidjs` a build of `root` renders with, found as
+/// [`nunjucks_escapes_backslash`] finds `nunjucks`, and taken as current likewise.
+pub fn liquidjs_sizing(root: &std::path::Path) -> Sizing {
+    match installed_for_eleventy(root, "liquidjs") {
+        Some(v) if v < [10, 31, 0] => Sizing::Length,
+        Some(v) if v < [10, 31, 1] => Sizing::Units,
+        _ => Sizing::CodePoints,
     }
 }
 
