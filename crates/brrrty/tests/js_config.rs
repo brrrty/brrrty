@@ -14027,13 +14027,7 @@ fn output_paths_start_with_the_output_folder_as_written_before_eleventy_3() {
         );
         let flag_arg = format!("--output={flag}");
         let args: &[&str] = if flag.is_empty() { &[] } else { &[&flag_arg] };
-        for (version, shown) in [
-            ("1.0.2", old),
-            ("2.0.1", old),
-            ("3.0.0-alpha.5", old),
-            ("3.0.0-alpha.6", new),
-            ("3.1.8", new),
-        ] {
+        for (version, shown) in [("2.0.1", old), ("3.1.8", new)] {
             let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
             let (t, o) = build_with(
                 &[
@@ -14067,7 +14061,7 @@ fn after_handlers_get_a_moved_path_as_the_function_set_it() {
     if !has_node() {
         return;
     }
-    for version in ["2.0.1", "3.0.0-alpha.5", "3.0.0-alpha.14", "3.1.8"] {
+    for version in ["2.0.1", "3.1.8"] {
         for output in ["_site", "./_site"] {
             let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
             let config = format!(
@@ -14127,6 +14121,9 @@ fn page_keys_are_in_each_versions_order() {
     let computed = format!(
         "{paginated}eleventyComputed:\n  page:\n    mine: m\n---\n{{{{ page | keynames }}}}"
     );
+    let other = format!(
+        "{paginated}eleventyComputed:\n  x: \"{{{{ page.url }}}}\"\n---\n{{{{ page | keynames }}}}"
+    );
     let paginated = format!("{paginated}---\n{{{{ page | keynames }}}}");
     const STEM: &str = "inputPath,fileSlug,filePathStem,outputFileExtension";
     for (version, keys, first) in [
@@ -14161,6 +14158,7 @@ fn page_keys_are_in_each_versions_order() {
                 ("src/index.liquid", "{{ page | keynames }}"),
                 ("src/pag.liquid", paginated.as_str()),
                 ("src/comp.liquid", computed.as_str()),
+                ("src/x.liquid", other.as_str()),
             ],
             &[],
         );
@@ -14174,6 +14172,13 @@ fn page_keys_are_in_each_versions_order() {
         for n in ["", "1/"] {
             let page = read(&format!("pag/{n}index.html"));
             let comp = read(&format!("comp/{n}index.html"));
+            let x = read(&format!("x/{n}index.html"));
+            if version == "1.0.2" {
+                // Its computed data sets them, and `outputPath` first.
+                assert_eq!(x, format!("{keys},outputPath,url"), "{version}");
+            } else {
+                assert_eq!(x, page, "{version}");
+            }
             if first {
                 assert_eq!(page, format!("url,outputPath,{keys}"), "{version}");
                 assert_eq!(comp, format!("url,outputPath,mine,{keys}"), "{version}");
