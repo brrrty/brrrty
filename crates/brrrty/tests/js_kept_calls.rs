@@ -140,6 +140,62 @@ fn a_later_build_makes_no_call_an_earlier_one_made() {
     assert_eq!((fourth, other().as_str()), (second, "b&amp;"));
 }
 
+/// How many calls a proof is worth is a guess from how long they take, and a fast machine makes many of
+/// them first. A build after an edit knows which functions were proven, and doesn't wait for it.
+#[test]
+fn a_filter_proven_before_is_proven_at_its_first_call() {
+    if !has_node() {
+        return;
+    }
+    // (A name from around it, so the proof isn't from its text alone.)
+    let site = Site::new("const end = '!';\nconst mark = (s) => s + end;");
+    let page = "{% for i in range(0, 4000) %}{{ ('a&' + i) | mark | safe }}\n{% endfor %}";
+    site.write("index.njk", page);
+    // One call saves 50 us at most, so this takes 100 of them.
+    let env = [("BRRRTY_JS_PROOF_MS", "5")];
+    let (first, page) = site.build_with(&env);
+    assert!(first >= 4000, "{first}");
+    let (second, again) = site.build_with(&env);
+    assert!(second < 20, "{second} calls");
+    assert_eq!(again, page);
+}
+
+/// One that gets what another filter gave isn't proven while the pages render, as it is called as often
+/// either way. The next build needn't call it.
+#[test]
+fn a_filter_in_a_chain_is_proven_for_the_next_build() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const end = '!';\nconst mark = (s) => s + end;");
+    site.write(
+        "index.njk",
+        &format!("{{% for i in range(0, {TEXTS}) %}}{{{{ ('a&' + i) | mark | mark | safe }}}}\n{{% endfor %}}"),
+    );
+    let env = [("BRRRTY_JS_PROOF_MS", "15")];
+    let (first, page) = site.build_with(&env);
+    assert!(first >= 2 * TEXTS, "{first}");
+    assert_eq!(page[7], "a&7!!");
+    let (second, again) = site.build_with(&env);
+    assert!(second < 20, "{second} calls");
+    assert_eq!(again, page);
+}
+
+/// One that can't be proven is only tried once.
+#[test]
+fn a_filter_that_cannot_be_proven_is_called_in_every_build() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("let n = 0;\nconst mark = (s) => s + (n += 1, '!');");
+    let (_, page) = site.build();
+    for _ in 0..2 {
+        let (calls, again) = site.build();
+        assert!(calls >= TEXTS, "{calls} calls");
+        assert_eq!(again, page);
+    }
+}
+
 #[test]
 fn every_kind_of_answer_comes_back_as_it_was() {
     if !has_node() {
