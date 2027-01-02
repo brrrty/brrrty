@@ -6478,10 +6478,10 @@ fn html_template_engine_can_be_a_custom_extension() {
     );
 }
 
-/// A `.html` layout would run through the custom engine, which Brrrty doesn't run there:
-/// refused, not read as plain text.
+/// A `.html` layout runs through the custom engine's `compile` too (probed with 11ty 3.1.8,
+/// corpus `probes/w1770-custom`).
 #[test]
-fn custom_html_engine_refuses_a_html_layout() {
+fn custom_html_engine_runs_a_html_layout_through_compile() {
     if !has_node() {
         return;
     }
@@ -6489,9 +6489,11 @@ fn custom_html_engine_refuses_a_html_layout() {
         ("a.md", "---\nlayout: l.html\n---\nbody\n"),
         ("_includes/l.html", "wrap {{ content }}"),
     ]);
-    let out = text(&o);
-    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
-    assert!(out.contains("htmlTemplateEngine"), "{out}");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "WRAP {{ CONTENT }}"
+    );
 }
 
 /// 11ty runs `compile` on every `.html` permalink, plain or not: so does Brrrty.
