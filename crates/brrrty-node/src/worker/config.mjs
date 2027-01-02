@@ -1566,10 +1566,10 @@ function configRecorder() {
   let merged = false;
   let eventNow = null;
   let sent = false;
-  // The kinds `done` sent (see `LOST_BEFORE`), the before event whose handlers run now, and the
-  // first call they made that would be lost, kept in case the handler catches the error.
+  // The kinds `done` sent (see `LOST_BEFORE`), which of the site's code runs now that may not add to
+  // them, and the first call it made that would be lost, kept in case it catches the error.
   let sentKinds;
-  let beforeEvent = null;
+  let runsLate = null;
   let lostCall = null;
   // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
   // `eleventyConfig` only gives back what a handler sets on it.
@@ -3532,6 +3532,51 @@ function configRecorder() {
     const key = computedHolding(stale);
     return key === undefined ? "a list or object that the config gave the pages before" : `what the function of the computed data \`${key}\` returned`;
   };
+  // One side of a plugin's `write` wrapper, if there is one: what to report where it failed, or null.
+  const writeStep = async (side) => {
+    // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
+    // running it again would only redo the plugin's work (Tailwind, for seconds).
+    if (!wrappedWrite || REPLAY_ROLE) return null;
+    // The replays don't run it, so what it looks for isn't theirs to miss.
+    fileMisses.paused = true;
+    try {
+      await side();
+      return null;
+    } catch (e) {
+      return handlerThrew("Eleventy.write", e);
+    } finally {
+      fileMisses.paused = false;
+    }
+  };
+  // Runs the handlers of the events `names`, one event after another, each given `arg`: what to
+  // report where one failed, or null.
+  const emit = async (names, arg) => {
+    for (const name of names) {
+      const event = name === "beforeSurvey" ? "eleventy.before" : name;
+      runsLate = event === "beforeBuild" || event === "eleventy.before" ? `a \`${event}\` handler` : null;
+      lostCall = null;
+      try {
+        await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+        if (lostCall !== null) throw lostCall;
+      } catch (e) {
+        return handlerThrew(event, e);
+      } finally {
+        runsLate = null;
+      }
+    }
+    return null;
+  };
+  const eventArg = (extra) => ({ directories, inputDir: directories.input, dir: resolved("dir"), ...extra });
+  // The start of a build that writes, in 11ty's order: a plugin's `write` wrapper, `beforeBuild`,
+  // `eleventy.before`. It happens once, when the first asks for it: the build, or the config's load
+  // where a global data function has to come after it (see `done`).
+  let started;
+  const startBuild = (extra) =>
+    (started ??= (async () => {
+      // A handler may write the files that a plugin is still reading.
+      await filesQuiet();
+      return (await writeStep(startWrappedWrite)) ?? (await emit(["beforeBuild", "eleventy.before"], eventArg(extra))) ?? {};
+    })());
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
@@ -3539,42 +3584,15 @@ function configRecorder() {
   const runEvents = async (names, extra) => {
     // No names: the build asks whether a page's call added an `after` handler.
     if (names.length === 0) return { late: handlers.has("afterBuild") || handlers.has("eleventy.after") };
+    if (names.includes("eleventy.before")) return startBuild(extra);
     const given = { ...(extra || {}) };
     if (given.results !== undefined) given.results = pagesWritten(given.results);
-    const arg = { directories, inputDir: directories.input, dir: resolved("dir"), ...given };
-    // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
-    // running it again would only redo the plugin's work (Tailwind, for seconds).
-    const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
-    // A handler may write the files that a plugin is still reading.
-    if (names.includes("eleventy.before")) await filesQuiet();
+    const arg = eventArg(given);
     // The build's own work ends sooner than 11ty's, and what a handler or a page's call started to
     // write goes on only between calls: the last handlers must not read a file half written.
     if (names.includes("eleventy.after")) await filesWritten();
-    const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
-    for (const name of steps) {
-      try {
-        if (name === "Eleventy.write") {
-          // The replays don't run it, so what it looks for isn't theirs to miss.
-          fileMisses.paused = true;
-          try {
-            await (steps[0] === name ? startWrappedWrite() : finishWrappedWrite());
-          } finally {
-            fileMisses.paused = false;
-          }
-        }
-        else {
-          const event = name === "beforeSurvey" ? "eleventy.before" : name;
-          beforeEvent = event === "beforeBuild" || event === "eleventy.before" ? event : null;
-          lostCall = null;
-          await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
-          if (lostCall !== null) throw lostCall;
-        }
-      } catch (e) {
-        return handlerThrew(name === "beforeSurvey" ? "eleventy.before" : name, e);
-      } finally {
-        beforeEvent = null;
-      }
-    }
+    const failed = (await emit(names, arg)) ?? (names.includes("beforeSurvey") ? null : await writeStep(finishWrappedWrite));
+    if (failed !== null) return failed;
     if (names.includes("beforeSurvey")) {
       // The handlers a build runs first and this survey didn't, for doctor to name.
       const ran = new Set(handlers.get("beforeSurvey"));
@@ -3705,8 +3723,8 @@ function configRecorder() {
   const call = (key, given) => {
     const namespace = activeNamespace;
     const known = Object.hasOwn(methods, key);
-    if (beforeEvent !== null && Object.hasOwn(LOST_BEFORE, key) && LOST_BEFORE[key](given, sentKinds)) {
-      const error = new Error(`\`${key}\` called in a \`${beforeEvent}\` handler is not supported by Brrrty yet: call it in the config function or a plugin`);
+    if (runsLate !== null && Object.hasOwn(LOST_BEFORE, key) && LOST_BEFORE[key](given, sentKinds)) {
+      const error = new Error(`\`${key}\` called in ${runsLate} is not supported by Brrrty yet: call it in the config function or a plugin`);
       lostCall ??= error;
       throw error;
     }
@@ -3778,15 +3796,41 @@ function configRecorder() {
     },
     // The methods `AFTER_MERGE` must have, for a test.
     registering: () => Object.keys(methods).filter((name) => REGISTERS.test(name)),
-    async done(returned) {
-      // 11ty calls a function given to `addGlobalData` once and keeps what it returns
-      // (a function stays a function: computed data is one).
-      for (const [name, data] of Object.entries(values.globalData || {})) {
-        if (typeof data !== "function") continue;
-        values.globalData[name] = await writeWrapper.globalData(() => data());
-        linkerGave(data, values.globalData[name]);
-      }
-      await linkerReads(Object.values(values.globalData || {}));
+    async done(returned, writes) {
+      // 11ty calls a function given to `addGlobalData` once and keeps what it returns (a function
+      // stays a function: computed data is one). 1.x does before `write`, which may let a late
+      // wrapper of it in. Since 2.0 that is with the data cascade, after the wrapper and the
+      // `before` handlers, so a function may read what those made.
+      const given = Object.entries(values.globalData || {}).filter(([, data]) => typeof data === "function");
+      const callGiven = async (failed) => {
+        for (const [name, data] of given) {
+          runsLate = sent ? `the global data function \`${name}\`` : null;
+          lostCall = null;
+          try {
+            values.globalData[name] = await writeWrapper.globalData(() => data());
+            if (lostCall !== null) throw lostCall;
+          } catch (e) {
+            if (!failed(e)) throw e;
+            delete values.globalData[name];
+            continue;
+          } finally {
+            runsLate = null;
+          }
+          linkerGave(data, values.globalData[name]);
+        }
+        await linkerReads(Object.values(values.globalData || {}));
+      };
+      const first = writeWrapper.major() === 1;
+      if (first) await callGiven(() => false);
+      await findWrappedWrite(returned);
+      const waits = !first && (wrappedWrite !== undefined || ["beforeBuild", "eleventy.before"].some((event) => handlers.has(event)));
+      // Computed data alone is no reason to start the build here: its function gives another, which
+      // 11ty calls as pages render.
+      const late = writes && waits && given.some(([name]) => !name.startsWith("eleventyComputed"));
+      // Nothing is written and no handler runs (`doctor`): a file one would make is missing.
+      if (!first && !late) await callGiven((e) => !writes && waits && e?.code === "ENOENT");
+      // Their place among the others, until `finish` has what they give.
+      if (late) for (const [name] of given) values.globalData[name] = undefined;
       values.ignores = [...ignores];
       // Without the entry, 11ty reads templates in `node_modules` folders.
       values.walkNodeModules = !ignores.has(nodeModules);
@@ -3796,7 +3840,6 @@ function configRecorder() {
       values.replacedFilters = Object.fromEntries(
         Object.entries(won).map(([engine, names]) => [engine, [...pluginFilterNames].filter((name) => names.has(name) && names.get(name).kind !== "nativeFilter")]),
       );
-      await findWrappedWrite(returned);
       // With nothing to run yet, a page's call may still add an `after` handler: its runner
       // goes apart from the functions the config made.
       let lateEvents;
@@ -3843,7 +3886,22 @@ function configRecorder() {
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
       sent = true;
       sentKinds = { urlTransforms: urlTransforms.length > 0, dateParsing: dateParsers.length > 0, dataExtensions: new Set(values.dataExtensions) };
-      return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
+      const reply = { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
+      // What is left once Brrrty's copy of the reply is made, which nothing the site's code does from
+      // then on changes. A replay runs no handler, as in the build.
+      let begun = {};
+      const finish = {
+        async start() {
+          if (!REPLAY_ROLE) begun = await startBuild({ runMode: "build", outputMode: "fs", incremental: false });
+        },
+        async globalData() {
+          // The build stops at what failed, which is what to report.
+          if (begun.failed) return {};
+          await callGiven(() => false);
+          return Object.fromEntries(given.map(([name]) => [name, values.globalData[name]]));
+        },
+      };
+      return { reply, finish: late ? finish : null };
     },
   };
 }
@@ -3913,7 +3971,7 @@ function fromMacrotask(f) {
   });
 }
 
-async function loadConfig(file, cli) {
+async function loadConfig(file, cli, writes) {
   let fn;
   let exported;
   const rec = configRecorder();
@@ -3950,7 +4008,7 @@ async function loadConfig(file, cli) {
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
   await rec.runInitEvents(returned, file);
-  const reply = await rec.done(returned);
+  const reply = await rec.done(returned, writes);
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
   return reply;
 }

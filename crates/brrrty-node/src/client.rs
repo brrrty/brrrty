@@ -882,6 +882,8 @@ pub struct Worker {
     encoded: Json,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
+    /// The config loads for a build that writes pages (see [`Worker::set_writes`]).
+    writes: bool,
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<crate::replay::Replays>,
@@ -1395,6 +1397,11 @@ impl Worker {
         self.cli_dirs = (input, output);
     }
 
+    /// The config loads for a build that writes pages, which may run its `before` handlers then.
+    pub fn set_writes(&mut self) {
+        self.writes = true;
+    }
+
     /// The replay check doesn't run calls of this function again: the site promised that its
     /// result follows from its arguments. (The markdown library's: see `markdown_setup`.)
     pub fn skip_replay_of(&mut self, handle: u32) {
@@ -1661,6 +1668,7 @@ impl Worker {
             load_missed: Json::Null,
             encoded: json!([]),
             cli_dirs: (None, None),
+            writes: false,
             replays: None,
             starters: Vec::new(),
             starts: None,
@@ -4703,6 +4711,7 @@ impl JsRuntime for Worker {
     fn load_config(&mut self, file: &Path) -> JsResult<Decoded> {
         let what = self.shown(file);
         let cli = self.cli_dirs.clone();
+        let writes = self.writes;
         let text = op_text("configLoad", |t| {
             t.push_str(",\"path\":");
             crate::wire::string(t, &file.to_string_lossy());
@@ -4712,6 +4721,7 @@ impl JsRuntime for Worker {
             // replay check's workers are sent this same request.
             let keeps_state = brrrty_js::serial::keeps_state(&self.root);
             let _ = write!(t, ",\"keepsState\":{keeps_state}");
+            let _ = write!(t, ",\"writes\":{writes}");
             let (item, data) = (KEPT_ITEM_KEYS, KEPT_DATA_KEYS);
             let _ = write!(t, ",\"kept\":[{item:?},{data:?}]");
             t.push_str(",\"cli\":{");

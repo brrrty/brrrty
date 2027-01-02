@@ -205,6 +205,7 @@ fn run_build(args: BuildArgs) -> ExitCode {
         js_config: js_data_flag(args.js_config.as_deref()),
         order_check: order_check_flag(args.order_check, args.no_order_check),
         serve: false,
+        writes: true,
     };
     brrrty_core::trace::phase("start");
     let (opts, watch) = match recorded_options(&root, &flags) {
@@ -267,6 +268,7 @@ fn run_serve(args: ServeArgs) -> ExitCode {
             js_config: js_data_flag(args.js_config.as_deref()),
             order_check: order_check_flag(args.order_check, args.no_order_check),
             serve: true,
+            writes: false,
         },
         quiet,
         color,
@@ -476,6 +478,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         // Doctor always runs the check, whatever the config says.
         order_check: Some(true),
         serve: false,
+        writes: false,
     };
     let opts = match build_options(&root, &flags) {
         Ok(opts) => opts,
