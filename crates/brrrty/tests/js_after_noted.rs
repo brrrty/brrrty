@@ -330,6 +330,40 @@ fn a_build_without_the_order_check_warns_too() {
     }
 }
 
+/// Finding the handler's place takes Node's inspector a fifth of a second where much code is loaded.
+/// The code is the same where the check is skipped, so the place is too.
+#[test]
+fn a_build_without_the_order_check_looks_no_handler_up() {
+    if !has_node() {
+        return;
+    }
+    const LOOKED_UP: &str = "note: the inspector was asked where a function is";
+    let setup = format!(
+        "const log = []; c.addFilter(\"note\", (u) => {{ log.push(u); return u; }});\n  {WRITES_LOG}"
+    );
+    let page = "{{ page.url | note }}";
+    let pages = ["src/w.md", "src/x.md", "src/y.md", "src/z.md"].map(|p| (p, page));
+    let (t, first) = build(&setup, "", &pages);
+    warned(&first, "log");
+    assert!(text(&first).contains(LOOKED_UP), "{}", text(&first));
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(40));
+    settle();
+    // Its record holds from here on: the output folder is there.
+    run(&t);
+    for body in ["other", "more"] {
+        write(&t, "src/w.md", &format!("{page} {body}"));
+        settle();
+        let o = run(&t);
+        assert!(
+            text(&o).contains("The order check was skipped"),
+            "{}",
+            text(&o)
+        );
+        assert_eq!(warnings(&o), warnings(&first));
+        assert!(!text(&o).contains(LOOKED_UP), "looked up: {}", text(&o));
+    }
+}
+
 /// Brrrty puts a function of its own in eleventy-img, and only in the build's worker.
 #[test]
 fn what_brrrty_changes_in_eleventy_img_is_no_state() {

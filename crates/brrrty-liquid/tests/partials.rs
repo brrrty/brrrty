@@ -2,7 +2,7 @@
 //! LiquidJS 10.30.1 (run as 11ty configures it), and Brrrty's own errors.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
 use brrrty_liquid::{Engine, EngineOptions, ErrorKind, LoadError, Loader, Tz};
@@ -295,4 +295,49 @@ fn tracked_renders_list_undefined_variables() {
     // `size` reads 0 from the empty globals, and is still recorded so a data
     // key of that name can't be shadowed unnoticed.
     assert_eq!(r.undefined, ["collections", "from_inc", "site", "size"]);
+}
+
+#[test]
+fn an_unchanged_partial_is_parsed_once_for_all_renders() {
+    let engine = engine();
+    for tag in ["include", "render", "layout"] {
+        let source = format!("{{% {tag} 'p' %}}");
+        let t = engine.parse("page", &source).unwrap();
+        let before = engine.partial_parses();
+        let mut files = Files::new(&[("p.liquid", "one")]);
+        for _ in 0..2 {
+            assert_eq!(engine.render(&t, &data(), &files).unwrap(), "one");
+        }
+        files = Files::new(&[("p.liquid", "two")]);
+        for _ in 0..2 {
+            assert_eq!(engine.render(&t, &data(), &files).unwrap(), "two");
+        }
+        // Four renders, two texts: each text is parsed once.
+        assert_eq!(engine.partial_parses() - before, 2, "{tag}");
+    }
+}
+
+/// A partial parsed before a tag or filter was registered is parsed again:
+/// what its text means depends on them.
+#[test]
+fn registering_a_tag_or_filter_forgets_parsed_partials() {
+    let mut engine = engine();
+    let files = Files::new(&[("p.liquid", "x")]);
+    let page = engine.parse("page", "{% include 'p' %}").unwrap();
+    let render = |engine: &Engine| {
+        engine.render(&page, &data(), &files).unwrap();
+        engine.partial_parses()
+    };
+    assert_eq!(render(&engine), 1);
+    engine.register_filter("f", Arc::new(|v, _, _, _| Ok(v.clone())));
+    assert_eq!(render(&engine), 2);
+    engine.register_args_filter("g", Arc::new(|v, _, _| Ok(v.clone())));
+    assert_eq!(render(&engine), 3);
+    engine.register_shortcode("s", false, Arc::new(|_, _| Ok(Value::Null)));
+    assert_eq!(render(&engine), 4);
+    engine.register_raw_shortcode("r", Arc::new(|_, _, _| Ok(String::new())));
+    assert_eq!(render(&engine), 5);
+    engine.register_raw_block("b", Arc::new(|_, _, _| Ok(String::new())));
+    assert_eq!(render(&engine), 6);
+    assert_eq!(render(&engine), 6);
 }
