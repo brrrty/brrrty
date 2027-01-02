@@ -522,6 +522,13 @@ pub trait JsRuntime: Send {
     fn only_gives_json(&mut self, _f: FnHandle) -> bool {
         false
     }
+    /// All that the results of `f`, a [`Purity::Proven`] function, follow from besides its arguments: its
+    /// text, what it uses from around it, Node and where it runs. In a build where this is the same,
+    /// the same call gives the same. `None` when unsure. `dated`: it is for calls given a `Date`, whose
+    /// results follow from the time zone, so it mustn't change from then on.
+    fn print_of(&mut self, _f: FnHandle, _dated: bool) -> Option<String> {
+        None
+    }
     /// Whether what [`JsRuntime::purity`] proves holds for a Nunjucks `SafeString` among the arguments
     /// too: the class has no code but Nunjucks's own.
     fn proof_takes_safe_strings(&mut self) -> bool {

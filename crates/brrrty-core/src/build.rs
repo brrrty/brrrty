@@ -8199,6 +8199,10 @@ fn build_once(
         }
         _ => None,
     });
+    let _keeping = js_calls
+        .as_ref()
+        .filter(|_| !mode.dry_run && !mode.survey && !report.has_errors())
+        .and_then(|c| c.keep_calls());
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.

@@ -18,6 +18,7 @@ use brrrty_js::runtime::{
 use brrrty_js::traps::{Asked, Noted, Trying};
 use brrrty_js::{FnHandle, Value, traps};
 
+use super::kept::{self, KeptCalls};
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
 use crate::texts::TemplateTexts;
@@ -480,6 +481,8 @@ impl<'a> JsSession<'a> {
             stage: Default::default(),
             checks_order: Default::default(),
             safe_strings: Default::default(),
+            kept: Default::default(),
+            prints: Default::default(),
         }))
     }
 
@@ -544,6 +547,11 @@ pub(crate) struct JsCalls {
     /// See [`JsRuntime::checks_order`].
     checks_order: std::sync::OnceLock<bool>,
     safe_strings: std::sync::OnceLock<bool>,
+    /// What proven functions gave in the builds before, where that is kept.
+    kept: std::sync::OnceLock<Option<KeptCalls>>,
+    /// See [`JsRuntime::print_of`]: a hash of it for each function asked about, and for its calls with
+    /// a `Date`.
+    prints: Mutex<HashMap<(FnHandle, bool), Option<kept::Print>>>,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -842,7 +850,7 @@ fn has_identity(v: &Value) -> bool {
 
 /// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
 #[derive(Hash, PartialEq, Eq)]
-enum PlainArg {
+pub(super) enum PlainArg {
     Undefined,
     Null,
     Bool(bool),
@@ -1962,6 +1970,21 @@ impl Caller for JsCalls {
             drop(brrrty_js::functions::take_context());
             return Ok(given_again(d));
         }
+        let keep_as = match purity {
+            Purity::Proven | Purity::ProvenDates => key
+                .as_ref()
+                .and_then(|key| self.kept_key(f, key, dates > 0)),
+            _ => None,
+        };
+        if let Some(as_key) = &keep_as
+            && let Some(d) = self.kept().and_then(|k| k.answer(as_key, args))
+        {
+            // As the call does when it takes its request.
+            drop(brrrty_js::functions::take_context());
+            let given = given_again(&d);
+            lock(&self.pure).results.extend(key.map(|key| (key, d)));
+            return Ok(given);
+        }
         // The answer follows these arguments alone, and is remembered. In a chain that shows only
         // once the call is made: until then it is one like any other.
         let remembers = key.is_some();
@@ -2119,6 +2142,9 @@ impl Caller for JsCalls {
             if !trapped && !kept_apart && (unset || plain_result(&d, &mut pure.looks)) {
                 pure.results.insert(key, d.clone());
                 remembered = true;
+                if let (Some(as_key), Some(kept)) = (keep_as, self.kept()) {
+                    kept.learn(f, as_key, args, &d);
+                }
             }
         }
         // A render that follows this one finds a remembered answer there, and doesn't ask.
@@ -2379,6 +2405,54 @@ impl JsCalls {
             .is_some_and(|r| r.only_gives_json(f));
         lock(&self.pure).only_json.insert(f, only);
         only
+    }
+
+    /// The results kept from the builds before.
+    fn kept(&self) -> Option<&KeptCalls> {
+        let read = || {
+            let at = brrrty_js::order_check::kept_calls(&self.root)?;
+            Some(KeptCalls::read(at))
+        };
+        self.kept.get_or_init(read).as_ref()
+    }
+
+    /// See [`JsRuntime::print_of`].
+    fn print_of(&self, f: FnHandle, dated: bool) -> Option<kept::Print> {
+        (lock(&self.runtime).as_mut())
+            .and_then(|r| r.print_of(f, dated))
+            .map(|print| kept::print(&print))
+    }
+
+    /// The name that `call`, one of the proven function `f`, has in another build too. `dated`: it is
+    /// given a `Date`.
+    fn kept_key(&self, f: FnHandle, call: &PureCall, dated: bool) -> Option<kept::Key> {
+        self.kept()?;
+        let known = lock(&self.prints).get(&(f, dated)).copied();
+        let print = match known {
+            Some(known) => known,
+            None => {
+                let print = self.print_of(f, dated);
+                *lock(&self.prints).entry((f, dated)).or_insert(print)
+            }
+        };
+        let (_, settle, safe_string, args, safe) = call;
+        kept::key(&print?, *settle, safe_string, args, safe)
+    }
+
+    /// Keep what proven functions gave for the next build, on a thread of its own: the guard waits for
+    /// it. For before the runtime is closed.
+    pub fn keep_calls(&self) -> Option<Closing> {
+        let kept = self.kept.get()?.as_ref()?;
+        // (The site's code may have changed since what a function goes by.)
+        let same = |f| {
+            let now = self.print_of(f, false);
+            let prints = lock(&self.prints);
+            let then = [false, true].map(|dated| prints.get(&(f, dated)).copied());
+            now.is_some() && then.into_iter().flatten().all(|then| then == now)
+        };
+        let write = kept.to_write(same)?;
+        let thread = std::thread::Builder::new().name("brrrty-kept-calls".into());
+        Some(Closing(thread.spawn(write).ok()))
     }
 
     /// See [`JsRuntime::proof_takes_safe_strings`].
@@ -3371,6 +3445,8 @@ mod tests {
                 stage: Default::default(),
                 checks_order: Default::default(),
                 safe_strings: Default::default(),
+                kept: Default::default(),
+                prints: Default::default(),
             };
             Called { calls, made }
         }
