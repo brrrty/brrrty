@@ -216,7 +216,7 @@ pub fn apply(
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
     (order_check, watch): (bool, Option<&crate::order_record::Watch>),
-    cli_dirs: (Option<String>, Option<String>),
+    (cli_dirs, writes): ((Option<String>, Option<String>), bool),
 ) -> Result<(), Vec<Problem>> {
     let program = starting.program();
     let mut asked = starting.node.take();
@@ -278,6 +278,9 @@ pub fn apply(
         })?;
         let mut worker = worker.build(check);
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
+        if writes {
+            worker.set_writes();
+        }
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
             // The config ran as strict code and then did something that can tell

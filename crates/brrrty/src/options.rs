@@ -30,6 +30,9 @@ pub struct Flags {
     pub order_check: Option<bool>,
     /// The build is `brrrty serve`'s: `eleventy.env.runMode` is `serve`.
     pub serve: bool,
+    /// A `brrrty build`, which writes pages and runs the config's event handlers. The config
+    /// may have to run its `before` handlers as it loads (see the worker's `done`).
+    pub writes: bool,
 }
 
 /// Read the config in `root` and combine it with `flags`. Flags on the command line win, as
@@ -124,7 +127,7 @@ fn options_for(
             &mut dir,
             run_mode,
             (order_check, watch.as_ref()),
-            cli_dirs.clone(),
+            (cli_dirs.clone(), flags.writes),
         )?;
     }
     // `.rhai` data files work with or without a config file.

@@ -12862,7 +12862,7 @@ async function handle(req) {
     case "configLoad": {
       keptKeys = req.kept.map((keys) => new Set(keys));
       keepsState = req.keepsState === true;
-      const reply = await loadConfig(req.path, req.cli);
+      const reply = await loadConfig(req.path, req.cli, req.writes === true);
       lookedAt.clear();
       keepFound();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors

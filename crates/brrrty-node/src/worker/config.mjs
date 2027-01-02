@@ -1569,6 +1569,9 @@ function configRecorder() {
   // The kinds `done` sent (see `LOST_BEFORE`), the before event whose handlers run now, and the
   // first call they made that would be lost, kept in case the handler catches the error.
   let sentKinds;
+  const kindsSent = () => ({ urlTransforms: urlTransforms.length > 0, dateParsing: dateParsers.length > 0, dataExtensions: new Set(values.dataExtensions) });
+  // What the `before` handlers came to, where they ran as the config loaded.
+  let ranBefore;
   let beforeEvent = null;
   let lostCall = null;
   // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
@@ -3519,6 +3522,9 @@ function configRecorder() {
   const runEvents = async (names, extra) => {
     // No names: the build asks whether a page's call added an `after` handler.
     if (names.length === 0) return { late: handlers.has("afterBuild") || handlers.has("eleventy.after") };
+    // The `before` handlers may have run as the config loaded.
+    const ran = ranBefore !== undefined && names.includes("eleventy.before");
+    if (ran && ranBefore.failed) return ranBefore;
     const given = { ...(extra || {}) };
     if (given.results !== undefined) given.results = pagesWritten(given.results);
     const arg = { directories, inputDir: directories.input, dir: resolved("dir"), ...given };
@@ -3532,6 +3538,7 @@ function configRecorder() {
     if (names.includes("eleventy.after")) await filesWritten();
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
+      if (ran && (name === "beforeBuild" || name === "eleventy.before")) continue;
       try {
         if (name === "Eleventy.write") {
           // The replays don't run it, so what it looks for isn't theirs to miss.
@@ -3758,12 +3765,34 @@ function configRecorder() {
     },
     // The methods `AFTER_MERGE` must have, for a test.
     registering: () => Object.keys(methods).filter((name) => REGISTERS.test(name)),
-    async done(returned) {
+    async done(returned, writes) {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns
       // (a function stays a function: computed data is one).
-      for (const [name, data] of Object.entries(values.globalData || {})) {
-        if (typeof data !== "function") continue;
-        values.globalData[name] = await writeWrapper.globalData(() => data());
+      // Since 2.0 that is with the data cascade, after `eleventy.before`, so a function may
+      // read what a handler made. A build that writes runs the handlers here, ahead of the
+      // call, and `runEvents` doesn't run them again. Computed data alone is no reason to: its
+      // function gives another, which 11ty calls as pages render.
+      const given = Object.entries(values.globalData || {}).filter(([, data]) => typeof data === "function");
+      const waits = writeWrapper.major() !== 1 && ["beforeBuild", "eleventy.before"].some((event) => handlers.has(event));
+      if (writes && waits && !REPLAY_ROLE && given.some(([name]) => !name.startsWith("eleventyComputed"))) {
+        sentKinds = kindsSent();
+        const reply = await runEvents(["beforeBuild", "eleventy.before"], { runMode: "build", outputMode: "fs", incremental: false });
+        ranBefore = reply.failed ? reply : {};
+      }
+      for (const [name, data] of given) {
+        // The build stops at the handler that failed, which is what to report.
+        if (ranBefore?.failed) {
+          delete values.globalData[name];
+          continue;
+        }
+        try {
+          values.globalData[name] = await writeWrapper.globalData(() => data());
+        } catch (e) {
+          // Nothing is written and no handler runs (`doctor`): a file one would make is missing.
+          if (writes || !waits || e?.code !== "ENOENT") throw e;
+          delete values.globalData[name];
+          continue;
+        }
         linkerGave(data, values.globalData[name]);
       }
       await linkerReads(Object.values(values.globalData || {}));
@@ -3822,7 +3851,7 @@ function configRecorder() {
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
       sent = true;
-      sentKinds = { urlTransforms: urlTransforms.length > 0, dateParsing: dateParsers.length > 0, dataExtensions: new Set(values.dataExtensions) };
+      sentKinds = kindsSent();
       return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
     },
   };
@@ -3893,7 +3922,7 @@ function fromMacrotask(f) {
   });
 }
 
-async function loadConfig(file, cli) {
+async function loadConfig(file, cli, writes) {
   let fn;
   let exported;
   const rec = configRecorder();
@@ -3930,7 +3959,7 @@ async function loadConfig(file, cli) {
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
   await rec.runInitEvents(returned, file);
-  const reply = await rec.done(returned);
+  const reply = await rec.done(returned, writes);
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
   return reply;
 }
