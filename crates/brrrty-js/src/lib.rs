@@ -495,7 +495,8 @@ pub enum Sizing {
     /// units.
     #[default]
     Length,
-    /// 10.31.0: the `size` filter reads a value as `.size` does.
+    /// 10.31.0: the `size` filter reads a value as `.size` does, and `split` with a single
+    /// space or an empty separator follows Ruby's and keeps code points whole.
     Units,
     /// From 10.31.1: a string's size, `capitalize` and `replace` with an empty pattern work
     /// on code points.

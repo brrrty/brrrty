@@ -132,6 +132,83 @@ const FAILING: [(&str, &str, &str); 7] = [
     ),
 ];
 
+/// An include, a block or an import in a `switch` case, a default or a loop's `else`, and names
+/// they leave behind: what 11ty 4 writes. Nunjucks 3 opens a callback for each, which fails
+/// there.
+const NO_CALLBACKS: [(&str, &str, &str); 13] = [
+    (
+        "caseinclude",
+        "[{% switch 1 %}{% case 1 %}b{% include 'inc.njk' %}c{% endswitch %}]",
+        "[bix!jc]",
+    ),
+    (
+        "elseinclude",
+        "[{% for x in [] %}n{% else %}{% include 'inc.njk' %}e{% endfor %}]",
+        "[ix!je]",
+    ),
+    (
+        "caseimport",
+        "[{% switch 1 %}{% case 1 %}b{% import 'mact.njk' as l %}{{ l.k() }}c{% endswitch %}]",
+        "[bkc]",
+    ),
+    (
+        "elseimport",
+        "[{% for x in [] %}n{% else %}{% import 'mact.njk' as l %}{{ l.k() }}e{% endfor %}]",
+        "[ke]",
+    ),
+    (
+        "casefrom",
+        "[{% switch 1 %}{% case 1 %}b{% from 'mact.njk' import k %}{{ k() }}c{% endswitch %}]",
+        "[bkc]",
+    ),
+    (
+        "elsefrom",
+        "[{% for x in [] %}n{% else %}{% from 'mact.njk' import k %}{{ k() }}e{% endfor %}]",
+        "[ke]",
+    ),
+    (
+        "defaultinclude",
+        "[{% switch 2 %}{% case 1 %}q{% default %}b{% include 'inc.njk' %}c{% endswitch %}]",
+        "[bix!jc]",
+    ),
+    (
+        "defaultblock",
+        "[{% switch 2 %}{% case 1 %}q{% default %}b{% block q %}{{ 'x' | later }}{% endblock %}c{% endswitch %}]",
+        "[bx!c]",
+    ),
+    (
+        "elseblock",
+        "[{% for x in [] %}n{% else %}{% block q %}{{ 'x' | later }}{% endblock %}e{% endfor %}]",
+        "[x!e]",
+    ),
+    (
+        "taken",
+        "{% if true %}{% include 'inc.njk' %}{% macro m() %}M{% endmacro %}{% endif %}[{{ m() }}]",
+        "ix!j[M]",
+    ),
+    (
+        "untaken",
+        "{% if false %}{% include 'inc.njk' %}{% set q = 1 %}{% macro m() %}M{% endmacro %}{% endif %}[{{ m }}|{{ q }}]",
+        "[|]",
+    ),
+    (
+        "untakencase",
+        "{% switch 2 %}{% case 1 %}{% import 'mact.njk' as m %}{% case 2 %}two{% endswitch %}[{{ m }}]",
+        "two[]",
+    ),
+    (
+        "setagain",
+        "{% if true %}{% include 'inc.njk' %}{% macro m() %}M{% endmacro %}{% endif %}{% set m = 'again' %}[{{ m }}]",
+        "ix!j[again]",
+    ),
+];
+
+/// A block written only in a `switch` case, which Nunjucks never collects.
+const CASE_BLOCKS: [&str; 2] = [
+    "[{% switch 1 %}{% case 1 %}b{% block q %}in{% endblock %}c{% endswitch %}]",
+    "[{% switch 1 %}{% case 1 %}{% if true %}b{% block q %}in{% endblock %}c{% endif %}{% endswitch %}]",
+];
+
 /// Builds `pages` with the 11ty `version` installed.
 fn build(version: &str, pages: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
     let t = tempfile::tempdir().unwrap();
@@ -220,5 +297,22 @@ fn before_it_a_function_is_cut_or_refused() {
     for version in CUT {
         assert_writes(version, &cut);
         assert_refuses(version, &FAILING);
+    }
+}
+
+#[test]
+fn from_eleventy_4_alpha_9_a_case_and_an_else_take_an_include_a_block_and_an_import() {
+    for version in WAIT {
+        assert_writes(version, &NO_CALLBACKS);
+    }
+}
+
+#[test]
+fn a_block_written_in_a_case_is_unknown_as_in_11ty() {
+    for body in CASE_BLOCKS {
+        let (_t, o) = build("4.0.0", &[("caseblock", body)]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success(), "{body} was written");
+        assert!(err.contains("unknown block \"q\""), "{body}: {err}");
     }
 }

@@ -963,16 +963,11 @@ impl Bundles {
         Ok(Value::String(asset_key(t, kind, bucket).into()))
     }
 
-    /// Whether `html` holds a placeholder for one of the config's bundles.
-    pub fn has_placeholder(&self, html: &str) -> bool {
-        placeholders(html).any(|p| self.spec(p.name).is_some())
-    }
-
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
     /// `url` collected. A `delayed` bundle waits for [`finish_delayed`](Self::finish_delayed). `page` is
     /// the page's `page` data, which names that `url`.
     pub fn resolve(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace(page, html, Swap::Now, false, false)
+        self.replace(page, html, Swap::Now, false)
     }
 
     /// [`resolve`](Self::resolve) for a feed's entry: the code the post at `url` has collected
@@ -980,15 +975,7 @@ impl Bundles {
     /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
     /// `page` is the post's `page` data.
     pub fn resolve_entry(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace(page, html, Swap::Now, true, false)
-    }
-
-    /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
-    /// delayed bundles included. 11ty has the file's URL in place before its `<base>` callback
-    /// runs, so the callback sees (and makes absolute) a real URL, not a placeholder. The file's
-    /// transforms see `page` as `this.page`.
-    pub fn finish_files(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace(page, html, Swap::AfterTransforms, true, true)
+        self.replace(page, html, Swap::Now, true)
     }
 
     /// The last bundle stage, after the config's own transforms: the swap for the `delayed` bundles, and the
@@ -999,7 +986,7 @@ impl Bundles {
         html: String,
         entry: bool,
     ) -> Result<String, String> {
-        self.replace(page, html, Swap::AfterTransforms, entry, false)
+        self.replace(page, html, Swap::AfterTransforms, entry)
     }
 
     /// Moves the content of the elements a bundle's selector matches into the bundle, the way
@@ -1049,14 +1036,12 @@ impl Bundles {
 
     /// `entry`: a feed's entry works on the code the post has collected, as 11ty's does (its
     /// hoist sticks), but the post still needs that code, so nothing is forgotten.
-    /// `files_only`: leave `getBundle` placeholders alone.
     fn replace(
         &self,
         page: &Value,
         html: String,
         stage: Swap,
         entry: bool,
-        files_only: bool,
     ) -> Result<String, String> {
         let url = page_url(&Some(page.clone()))?;
         let parts = {
@@ -1071,7 +1056,7 @@ impl Bundles {
             }
             let entries = pages.entry(url.clone()).or_default();
             hoist(&self.specs, entries, &html);
-            let parts = self.parts(entries, &html, stage, files_only);
+            let parts = self.parts(entries, &html, stage);
             if !keep {
                 pages.remove(&url);
             }
@@ -1109,7 +1094,6 @@ impl Bundles {
         entries: &Entries,
         html: &'h str,
         stage: Swap,
-        files_only: bool,
     ) -> Result<Vec<Part<'h, 's>>, String> {
         let mut parts = Vec::new();
         let mut rest = html;
@@ -1127,8 +1111,6 @@ impl Bundles {
             };
             if spec.swap > stage {
                 parts.push(Part::Key(asset_key(p.kind, p.name, bs)));
-            } else if files_only && !file {
-                parts.push(Part::Text(whole));
             } else if file && !entries.keys().any(|(name, _)| name == p.name) {
                 // 11ty's `writeBundle`: nothing added to the bundle on this page, no file
                 // and no transforms.

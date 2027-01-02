@@ -2769,6 +2769,9 @@ impl Worker {
                 }
                 if context.proven {
                     text.push_str(",\"atOnce\":true");
+                    if !self.order_check {
+                        text.push_str(",\"madeOnce\":true");
+                    }
                 }
                 // A filter in a computed value's text: the worker says what it wrote onto pages.
                 if brrrty_js::traps::computed_page().is_some() {

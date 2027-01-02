@@ -535,12 +535,10 @@ fn collect_node<'a>(n: &'a Node, inside: bool, out: &mut Vec<(&'a ast::Block, bo
             collect_expr(&s.name, inside, out);
             collect_blocks(&s.body.body, inside, out);
         }
+        // Nunjucks's `findAll` doesn't look in the cases, so a block written only there is
+        // unknown.
         Node::Switch(s) => {
             collect_expr(&s.expr, inside, out);
-            for c in &s.cases {
-                collect_expr(&c.cond, inside, out);
-                collect_blocks(&c.body, inside, out);
-            }
             if let Some(d) = &s.default {
                 collect_blocks(d, inside, out);
             }
@@ -1004,14 +1002,20 @@ impl Compiler<'_> {
         r
     }
 
-    /// Opens a callback that lasts to the end of the enclosing region.
     /// The kind of body written in, callbacks aside.
     fn enclosing(&self) -> Option<ScopeKind> {
         let mut kinds = self.open.iter().rev().map(|(_, k)| *k);
         kinds.find(|k| *k != ScopeKind::Callback)
     }
 
+    /// Opens a callback that lasts to the end of the enclosing region.
+    ///
+    /// Where 11ty waits everywhere, its Nunjucks is async functions and opens none: nothing is
+    /// a syntax error, and a name declared in a branch stays in scope after it.
     fn open_callback(&mut self) -> CRes<()> {
+        if self.engine.waits_everywhere {
+            return Ok(());
+        }
         match self.enclosing() {
             Some(ScopeKind::Case) => Err(Fail::js("SyntaxError", "Illegal break statement")),
             Some(ScopeKind::Tail | ScopeKind::Default) => Err(default_syntax_error()),

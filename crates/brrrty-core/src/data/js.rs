@@ -2068,9 +2068,13 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
         );
-        brrrty_js::functions::set_proven(
-            pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
-        );
+        // (The order check makes a call with a `Date` again, so it has to see it made.)
+        let at_once = match purity {
+            Purity::ProvenDates => dates == 0 || !self.checks_order(),
+            Purity::Proven => dates == 0,
+            _ => false,
+        };
+        brrrty_js::functions::set_proven(pure && at_once);
         // Pages that ask for the same at once: one makes the call, and the others have its answer. (Not
         // for a function the site only says is pure: it may ask for a render, which makes calls too.)
         let shares =

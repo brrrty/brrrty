@@ -1810,3 +1810,175 @@ fn a_missing_file_with_no_before_handler_is_a_blocker() {
         );
     }
 }
+
+const MAKES_A_LIST: &str = r#"c.on("eleventy.before", async () => {
+    fs.mkdirSync(".cache", { recursive: true });
+    fs.writeFileSync(".cache/made.json", '["a","b"]');
+  });"#;
+
+/// A site whose config does `before`, then `config`, and whose `files` read
+/// `.cache/made.json`.
+fn reads_a_list(before: &str, config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let config = format!(
+        r#"const fs = require("node:fs");
+module.exports = (c) => {{
+  {before}
+  {config}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"commonjs\"}\n"),
+        ("eleventy.config.js", config.as_str()),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+const DATA_FILE: (&str, &str) = (
+    "src/_data/made.js",
+    "module.exports = () => JSON.parse(require(\"fs\").readFileSync(\".cache/made.json\", \"utf8\"));\n",
+);
+
+const COLLECTION: &str =
+    r#"c.addCollection("made", () => JSON.parse(fs.readFileSync(".cache/made.json", "utf8")));"#;
+
+/// Doctor counts no blocker and writes nothing, and the build writes `pages`.
+fn may_build(dir: &Path, verdict: &str, pages: &[(&str, &str)]) {
+    let before: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let out = run(dir, &["doctor"]);
+    let text = stdout(&out);
+    assert!(text.ends_with(verdict), "{text}{}", stderr(&out));
+    assert!(!text.contains("Fix: "), "{text}");
+    assert!(!text.contains("blockers above"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}{}", stderr(&out));
+
+    let out = run(dir, &["doctor", "--json"]);
+    let v: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["blockers"], 0, "{v:#}");
+    for g in v["groups"].as_array().unwrap() {
+        assert_eq!(g["blocker"], false, "{v:#}");
+        assert_eq!(g["mayBuild"], true, "{v:#}");
+    }
+    let after: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(after.len(), before.len(), "{after:?}");
+
+    let out = run(dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (path, text) in pages {
+        let page = std::fs::read_to_string(dir.join(path)).unwrap();
+        assert_eq!(page.trim(), *text, "{path}");
+    }
+}
+
+/// A data file that reads what `eleventy.before` makes, and the pages waiting
+/// on it (#1746).
+#[test]
+fn a_data_file_that_may_need_what_eleventy_before_makes_is_not_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    let dir = reads_a_list(
+        MAKES_A_LIST,
+        "",
+        &[DATA_FILE, ("src/index.njk", "{{ made | join }}\n")],
+    );
+    may_build(
+        dir.path(),
+        "0 of 1 page will build, 1 more may; 0 blockers.\n",
+        &[("_site/index.html", "ab")],
+    );
+}
+
+#[test]
+fn a_data_file_no_page_reads_that_may_need_eleventy_before_is_not_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    let dir = reads_a_list(MAKES_A_LIST, "", &[DATA_FILE, ("src/index.njk", "hi\n")]);
+    may_build(
+        dir.path(),
+        "1 of 1 page will build; 0 blockers, grouped below.\n",
+        &[("_site/index.html", "hi")],
+    );
+}
+
+#[test]
+fn a_collection_that_may_need_what_eleventy_before_makes_is_not_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    let dir = reads_a_list(
+        MAKES_A_LIST,
+        COLLECTION,
+        &[
+            ("src/index.njk", "{{ collections.made | length }}\n"),
+            ("src/o.njk", "hi\n"),
+        ],
+    );
+    may_build(
+        dir.path(),
+        "1 of 2 pages will build, 1 more may; 0 blockers.\n",
+        &[("_site/index.html", "2"), ("_site/o/index.html", "hi")],
+    );
+}
+
+#[test]
+fn a_data_file_or_collection_with_no_before_handler_is_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    let data = reads_a_list(
+        "",
+        "",
+        &[DATA_FILE, ("src/index.njk", "{{ made | join }}\n")],
+    );
+    let collection = reads_a_list(
+        "",
+        COLLECTION,
+        &[("src/index.njk", "{{ collections.made | length }}\n")],
+    );
+    for dir in [data, collection] {
+        let out = run(dir.path(), &["doctor"]);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(1), "{text}{}", stderr(&out));
+        assert!(!text.contains("May build"), "{text}");
+        assert!(
+            text.contains("will build; ") && text.contains("blocker"),
+            "{text}"
+        );
+        assert!(!text.contains(" 0 blockers"), "{text}");
+    }
+}
+
+/// A blocker of its own keeps what only waits on "the blockers above" waiting.
+#[test]
+fn pages_waiting_beside_a_real_blocker_do_not_may_build() {
+    if !node_here() {
+        return;
+    }
+    let dir = reads_a_list(
+        MAKES_A_LIST,
+        "",
+        &[
+            DATA_FILE,
+            ("src/index.njk", "{{ made | join }}\n"),
+            ("src/o.njk", "{{ 1 | nope }}\n"),
+        ],
+    );
+    let out = run(dir.path(), &["doctor"]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}{}", stderr(&out));
+    assert!(
+        text.ends_with("0 of 2 pages will build; 1 blocker, grouped below.\n"),
+        "{text}"
+    );
+}
