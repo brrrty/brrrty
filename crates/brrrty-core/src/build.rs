@@ -2298,58 +2298,61 @@ fn load_page_inner(
     let custom_syntax = || custom.map(|c| c.name.clone());
     let own_name = || custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone());
     let mut js_text = None;
-    let (mut engines, syntax, js_data_engine) = match (js, over) {
-        _ if let Some((engines, syntax)) = by_extension => {
-            (engines, syntax, Some(DataEngine::raw()))
-        }
-        (Some(t), Some(over)) => {
-            let o = js_override(t.id, t.own_text, over, shared.template_engines)
-                .map_err(over_problem)?;
-            js_text = o.text;
-            (o.engines, o.syntax, Some(o.data_engine))
-        }
-        (Some(t), None) => (
-            Engines::Js(t.id),
-            custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
-            Some(DataEngine::raw()),
-        ),
-        // `templateEngineOverride` picks 11ty's own engines, not the custom one.
-        (None, over) => match (pre, over) {
-            (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
-            (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
-            (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
-            // An override renders the whole text. Computed strings come first, so which
-            // engine they get depends on what 11ty rendered before them.
-            (_, Some(over)) if as_written => {
-                let mut computed = Vec::new();
-                if let Some(v) = data.get("eleventyComputed") {
-                    template_strings("eleventyComputed", v, None, &mut computed);
+    let (mut engines, syntax, js_data_engine) = if let Some((engines, syntax)) = by_extension {
+        (engines, syntax, Some(DataEngine::raw()))
+    } else {
+        match (js, over) {
+            (Some(t), Some(over)) => {
+                let o = js_override(t.id, t.own_text, over, shared.template_engines)
+                    .map_err(over_problem)?;
+                js_text = o.text;
+                (o.engines, o.syntax, Some(o.data_engine))
+            }
+            (Some(t), None) => (
+                Engines::Js(t.id),
+                custom_syntax().unwrap_or_else(|| "11ty.js".to_string()),
+                Some(DataEngine::raw()),
+            ),
+            // `templateEngineOverride` picks 11ty's own engines, not the custom one.
+            (None, over) => match (pre, over) {
+                (Some((id, Pre::Markdown)), None) => {
+                    (Engines::MarkdownJs(id), "md".to_string(), None)
                 }
-                if let Some((key, _, _)) = computed.first() {
-                    return Err(Problem::error(
+                (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+                (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
+                // An override renders the whole text. Computed strings come first, so which
+                // engine they get depends on what 11ty rendered before them.
+                (_, Some(over)) if as_written => {
+                    let mut computed = Vec::new();
+                    if let Some(v) = data.get("eleventyComputed") {
+                        template_strings("eleventyComputed", v, None, &mut computed);
+                    }
+                    if let Some((key, _, _)) = computed.first() {
+                        return Err(Problem::error(
                         codes::TEMPLATE_ENGINE_UNSUPPORTED,
                         format!("`templateEngineOverride` on a virtual template of an `11ty.js` alias with a computed string (`{key}`), which Brrrty doesn't follow yet"),
                     )
                     .with_path(&shown)
                     .with_help("Remove `templateEngineOverride` from this template's data."));
+                    }
+                    let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                    let data_engine = DataEngine::js_overridden(over, shared.template_engines)
+                        .map_err(over_problem)?;
+                    (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
                 }
-                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
-                let data_engine = DataEngine::js_overridden(over, shared.template_engines)
-                    .map_err(over_problem)?;
-                (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
-            }
-            (_, Some(over)) if custom.is_some() => {
-                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
-                let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
-                // 11ty uses the page's permalink as the extension says, or as written.
-                (engines, syntax, Some(DataEngine::raw()))
-            }
-            _ => {
-                let (engines, syntax) =
-                    engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
-                (engines, syntax, None)
-            }
-        },
+                (_, Some(over)) if custom.is_some() => {
+                    let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                    let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
+                    // 11ty uses the page's permalink as the extension says, or as written.
+                    (engines, syntax, Some(DataEngine::raw()))
+                }
+                _ => {
+                    let (engines, syntax) =
+                        engines_for(&ext, over, shared.template_engines).map_err(over_problem)?;
+                    (engines, syntax, None)
+                }
+            },
+        }
     };
     // A page Brrrty can't date is refused on its own: it keeps its place in
     // the order, and only the collections it is in are refused.
