@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// How many different texts the page gives the filter.
 const TEXTS: usize = 400;
@@ -61,9 +61,8 @@ impl Site {
         self.build_with(&[])
     }
 
-    /// How many calls went to Node, and the lines of the page.
-    fn build_with(&self, env: &[(&str, &str)]) -> (usize, Vec<String>) {
-        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+    fn run(&self, env: &[(&str, &str)]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_brrrty"))
             .current_dir(self.dir.path())
             .arg("build")
             .env("XDG_CACHE_HOME", self.cache.path())
@@ -72,7 +71,12 @@ impl Site {
             .env_remove("BRRRTY_NODE")
             .envs(env.iter().copied())
             .output()
-            .expect("run brrrty");
+            .expect("run brrrty")
+    }
+
+    /// How many calls went to Node, and the lines of the page.
+    fn build_with(&self, env: &[(&str, &str)]) -> (usize, Vec<String>) {
+        let o = self.run(env);
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{err}");
         let (_, end) = err
@@ -242,6 +246,40 @@ fn the_time_zone_counts() {
     assert_eq!((again[0].as_str(), &again), ("0", &utc));
     let (_, tokyo) = site.build_with(&[("TZ", "Asia/Tokyo")]);
     assert_eq!(tokyo[0], "9");
+}
+
+/// An answer for a `Date` goes by the time zone, also where it is one from an earlier build: a zone that
+/// changes while pages render stops the build, as it does without such answers.
+#[test]
+fn a_zone_that_changes_after_a_kept_answer_for_a_date_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("");
+    site.write(
+        "eleventy.config.js",
+        "module.exports = (c) => {
+  c.addFilter('mark', (d, i) => d.getHours() + '-' + i);
+  c.addFilter('zone', (z) => { process.env.TZ = z; return z; });
+};
+",
+    );
+    let page = |zone: &str| {
+        let text = format!(
+            "---\ndate: 2024-01-02\n---\n{{% for i in range(0, {TEXTS}) %}}{{{{ page.date | mark(i) }}}}\n{{% endfor %}}{{{{ '{zone}' | zone }}}}"
+        );
+        site.write("index.njk", &text);
+    };
+    page("UTC");
+    let utc = [("TZ", "UTC")];
+    site.build_with(&utc);
+    let (second, _) = site.build_with(&utc);
+    assert!(second < 20, "{second} calls");
+    page("Asia/Tokyo");
+    let o = site.run(&utc);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{err}");
+    assert!(err.contains("process.env.TZ"), "{err}");
 }
 
 #[test]

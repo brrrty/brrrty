@@ -1090,8 +1090,8 @@ function prototypesChanged() {
 
 // All that what a proven function gives follows from besides its arguments, as a text: two builds in which
 // it is the same get the same answers, so Brrrty may keep them from one to the next. Null for one that
-// isn't proven, or where something else may count.
-function printOf(fn) {
+// isn't proven, or where something else may count. With `dated`, the answers are for a `Date` it is given.
+function printOf(fn, dated) {
   if (isPureFunction(fn) !== true || keepsFiles(fn) || !provenParts.has(fn) || prototypesChanged()) return null;
   if (process.env.TZ !== startTimeZone) return null;
   const parts = provenParts.get(fn);
@@ -1106,8 +1106,8 @@ function printOf(fn) {
   // (`mayReadClock`: it uses Luxon. What a call gives that did read the clock isn't kept.)
   const luxon = mayReadClock.has(fn) ? luxonPrint() : "";
   if (luxon === null) return null;
-  // The answers may be for a `Date`, which has methods that go by the zone.
-  timeZoneCounts = true;
+  // (One that builds dates itself counts since its proof.)
+  if (dated) timeZoneCounts = true;
   const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
   return JSON.stringify([print, luxon, process.versions, process.arch, process.execArgv, process.env.NODE_OPTIONS, process.env.NODE_ICU_DATA, process.env.TZ, locale, timeZone]);
 }

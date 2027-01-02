@@ -549,8 +549,9 @@ pub(crate) struct JsCalls {
     safe_strings: std::sync::OnceLock<bool>,
     /// What proven functions gave in the builds before, where that is kept.
     kept: std::sync::OnceLock<Option<KeptCalls>>,
-    /// See [`JsRuntime::print_of`]: a hash of it for each function asked about.
-    prints: Mutex<HashMap<FnHandle, Option<kept::Print>>>,
+    /// See [`JsRuntime::print_of`]: a hash of it for each function asked about, and for its calls with
+    /// a `Date`.
+    prints: Mutex<HashMap<(FnHandle, bool), Option<kept::Print>>>,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -1970,9 +1971,9 @@ impl Caller for JsCalls {
             return Ok(given_again(d));
         }
         let keep_as = match purity {
-            Purity::Proven | Purity::ProvenDates => {
-                key.as_ref().and_then(|key| self.kept_key(f, key))
-            }
+            Purity::Proven | Purity::ProvenDates => key
+                .as_ref()
+                .and_then(|key| self.kept_key(f, key, dates > 0)),
             _ => None,
         };
         if let Some(as_key) = &keep_as
@@ -2416,21 +2417,22 @@ impl JsCalls {
     }
 
     /// See [`JsRuntime::print_of`].
-    fn print_of(&self, f: FnHandle) -> Option<kept::Print> {
+    fn print_of(&self, f: FnHandle, dated: bool) -> Option<kept::Print> {
         (lock(&self.runtime).as_mut())
-            .and_then(|r| r.print_of(f))
+            .and_then(|r| r.print_of(f, dated))
             .map(|print| kept::print(&print))
     }
 
-    /// The name that `call`, one of the proven function `f`, has in another build too.
-    fn kept_key(&self, f: FnHandle, call: &PureCall) -> Option<kept::Key> {
+    /// The name that `call`, one of the proven function `f`, has in another build too. `dated`: it is
+    /// given a `Date`.
+    fn kept_key(&self, f: FnHandle, call: &PureCall, dated: bool) -> Option<kept::Key> {
         self.kept()?;
-        let known = lock(&self.prints).get(&f).copied();
+        let known = lock(&self.prints).get(&(f, dated)).copied();
         let print = match known {
             Some(known) => known,
             None => {
-                let print = self.print_of(f);
-                *lock(&self.prints).entry(f).or_insert(print)
+                let print = self.print_of(f, dated);
+                *lock(&self.prints).entry((f, dated)).or_insert(print)
             }
         };
         let (_, settle, safe_string, args, safe) = call;
@@ -2442,7 +2444,12 @@ impl JsCalls {
     pub fn keep_calls(&self) -> Option<Closing> {
         let kept = self.kept.get()?.as_ref()?;
         // (The site's code may have changed since what a function goes by.)
-        let same = |f| lock(&self.prints).get(&f).copied().flatten() == self.print_of(f);
+        let same = |f| {
+            let now = self.print_of(f, false);
+            let prints = lock(&self.prints);
+            let then = [false, true].map(|dated| prints.get(&(f, dated)).copied());
+            now.is_some() && then.into_iter().flatten().all(|then| then == now)
+        };
         let write = kept.to_write(same)?;
         let thread = std::thread::Builder::new().name("brrrty-kept-calls".into());
         Some(Closing(thread.spawn(write).ok()))
