@@ -10153,12 +10153,8 @@ fn first_transforms(
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
             let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
-            // A delayed bundle's file URL isn't in yet: it goes in before this callback.
-            let u = match bundles.filter(|b| b.has_placeholder(u)) {
-                Some(b) => b.finish_files(on.page, u.to_string())?,
-                None => u.to_string(),
-            };
-            crate::plugins::rss::base::transform_url_with(&u, base, prefix, page_url)
+            // A delayed bundle's placeholder is a URL like any other here, as in 11ty.
+            crate::plugins::rss::base::transform_url_with(u, base, prefix, page_url)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(
