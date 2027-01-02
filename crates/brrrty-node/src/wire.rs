@@ -506,6 +506,11 @@ impl Table {
         }
     }
 
+    /// The id of the item at `ptr`, whose content the worker has.
+    pub fn filled_id(&self, ptr: usize) -> Option<u32> {
+        self.filled.get(&ptr).copied()
+    }
+
     /// Add, before the request, the content of the items that pages have
     /// rendered since the last one (see [`Table::wants_content`]). An item
     /// is checked when it is defined and when the source reports it ready,

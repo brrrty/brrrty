@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
 use brrrty_js::functions::GivenLists;
-use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
+use brrrty_js::traps::{self, Content, ContentSource, MayLack, Missing, Outcome, Reads, Reorder};
 
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
@@ -34,7 +34,7 @@ use crate::plugins::syntaxhighlight::{
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
 use crate::reorders::{Given, Seen, Turns, View};
-use crate::templates::Writes;
+use crate::templates::{Lang, Writes};
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -106,6 +106,8 @@ enum Final {
 struct Live {
     ids: Arc<HashMap<usize, usize>>,
     renderable: Vec<bool>,
+    /// Each page's [`ContentPage::template`].
+    templates: Arc<[usize]>,
     cells: Vec<OnceLock<Final>>,
     /// Each page's item (0 for a page without one).
     items: Vec<usize>,
@@ -189,6 +191,8 @@ struct Left {
     units: Vec<u64>,
     /// The lists the config's filters gave each try.
     lists: Vec<GivenLists>,
+    /// What it does, in any try, where 11ty has no content yet for a page it reads.
+    missing: HashMap<usize, Missing>,
     /// The tries, to tell which of their calls 11ty makes too ([`note_retries`]).
     tries: Vec<brrrty_js::functions::Unit>,
 }
@@ -249,6 +253,16 @@ struct Run<'a, 'p> {
 }
 
 impl Run<'_, '_> {
+    /// Whether 11ty may render page `i` before it has the content of an item.
+    fn may_lack(&self, i: usize) -> MayLack {
+        let (ids, templates) = (self.live.ids.clone(), self.live.templates.clone());
+        let surely_before = self.with.surely_before.clone();
+        Arc::new(move |item| {
+            ids.get(&item)
+                .is_some_and(|&j| may_lack([(i, templates[i]), (j, templates[j])], &*surely_before))
+        })
+    }
+
     /// Render page `i`, which [`Waits::active`] counts already, and then what waited for it.
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         self.draft(i, scope);
@@ -297,6 +311,7 @@ impl Run<'_, '_> {
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
+            traps::start_missing(self.may_lack(i));
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
@@ -319,7 +334,19 @@ impl Run<'_, '_> {
             let drawn = draws.finish();
             let mut seen = drawn.reads.clone();
             seen.all |= unnamed;
+            let mut missing = before.missing;
+            for (id, what) in traps::finish_missing() {
+                let Some(&j) = self.live.ids.get(&id).filter(|&&j| j != i) else {
+                    continue;
+                };
+                if what == Missing::Passed {
+                    missing.insert(j, what);
+                } else {
+                    missing.entry(j).or_insert(what);
+                }
+            }
             *lock(&self.left[i]) = Left {
+                missing,
                 made,
                 seen,
                 through,
@@ -496,6 +523,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// See [`With::surely_before`].
+pub(crate) type SurelyBefore = Arc<dyn Fn(usize, usize) -> bool + Send + Sync>;
+
+/// Whether page `i` may come before page `j` has content, in 11ty's first pass.
+fn may_lack(pages: [(usize, usize); 2], surely_before: &dyn Fn(usize, usize) -> bool) -> bool {
+    let [(i, of_i), (j, of_j)] = pages;
+    if of_i == of_j {
+        j >= i
+    } else {
+        !surely_before(j, i)
+    }
+}
+
 /// What every render of the pages uses.
 #[derive(Clone, Copy)]
 pub(crate) struct With<'a> {
@@ -507,7 +547,7 @@ pub(crate) struct With<'a> {
     pub bundles: Option<&'a Bundles>,
     /// Whether 11ty renders the first page's template before the second's in every order it may
     /// have.
-    pub surely_before: &'a (dyn Fn(usize, usize) -> bool + Sync),
+    pub surely_before: &'a SurelyBefore,
     /// The pages the site's own markdown-it renders go one after another, in 11ty's order, which
     /// is known: some page changes a grammar in its Prism for the pages after it.
     pub library_in_order: bool,
@@ -587,7 +627,8 @@ pub(crate) fn render_all(
                 contents.refuse_classes_twice(&order, plugin, pages);
             }
             contents.refuse_second_renders(pages);
-            contents.refuse_second_counts(pages, with.surely_before);
+            contents.refuse_second_counts(pages, &**with.surely_before);
+            contents.refuse_caught(pages, &**with.surely_before);
             contents.refuse_kept_lists();
             enter(Stage::Layouts);
             return contents;
@@ -631,6 +672,7 @@ fn render_pass(
     let live = Arc::new(Live {
         ids: ids.clone(),
         renderable: pages.iter().map(|p| p.renderable).collect(),
+        templates: pages.iter().map(|p| p.template).collect(),
         cells: (0..n).map(|_| OnceLock::new()).collect(),
         items: pages.iter().map(|p| p.item.unwrap_or(0)).collect(),
         ready: Mutex::new(Vec::new()),
@@ -651,6 +693,7 @@ fn render_pass(
     if again {
         for i in (0..n).filter(|&i| redo[i]) {
             left[i].lists.clear();
+            left[i].missing.clear();
             left[i].tries.clear();
             for unit in std::mem::take(&mut left[i].units) {
                 brrrty_js::functions::supersede(unit);
@@ -1003,6 +1046,51 @@ impl Contents {
                     )),
                 )
                 .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or show that content in a layout: layouts render once, after every page's content.");
+                Some((i, self.at(i, p)))
+            })
+            .collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+    }
+
+    /// Refuses the pages where a function gives a value without content that 11ty may not have
+    /// rendered yet, and nothing else on the page has 11ty render it again for that content: it keeps
+    /// what the function gave.
+    fn refuse_caught(
+        &mut self,
+        pages: &[ContentPage<'_>],
+        surely_before: &(dyn Fn(usize, usize) -> bool + Sync),
+    ) {
+        let refused: Vec<(usize, Problem)> = (0..pages.len())
+            .filter(|&i| matches!(self.states[i], State::Done { .. }))
+            .filter_map(|i| {
+                let caught = self.left[i].missing.iter().filter_map(|(&j, what)| match what {
+                    Missing::Caught(name) => Some((j, name)),
+                    Missing::Passed => None,
+                });
+                let (j, name) = caught
+                    .filter(|&(j, _)| {
+                        let place = |k: usize| (k, pages[k].template);
+                        may_lack([place(i), place(j)], surely_before)
+                    })
+                    .min()?;
+                // Nunjucks wraps the error of a filter or shortcode, and 11ty then stops the build.
+                let again = match pages[i].job.engines {
+                    Engines::Template(Lang::Nunjucks)
+                    | Engines::Markdown {
+                        pre: Some(Lang::Nunjucks),
+                    } => "",
+                    _ => " Or remove the `catch`: 11ty then renders this page again.",
+                };
+                let p = Problem::error(
+                    codes::CONTENT_UNAVAILABLE,
+                    format!(
+                        "{name} reads `templateContent` of {} and catches errors, and 11ty may not have rendered that page yet: it then gives this page what the `catch` gives",
+                        self.labels[j]
+                    ),
+                )
+                .with_help(format!("To have 11ty render the other pages first, add `eleventyImport: {{ collections: [\"all\"] }}` (or the collections this page reads) to its front matter.{again}"));
                 Some((i, self.at(i, p)))
             })
             .collect();

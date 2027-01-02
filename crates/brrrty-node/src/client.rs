@@ -151,11 +151,16 @@ const STDERR_GRACE: Duration = Duration::from_millis(200);
 /// refers to before giving up.
 const AGAIN: usize = 16;
 
+/// What a call made again without content it read counts as
+/// ([`brrrty_js::traps::without_content`]).
+const WITHOUT_CONTENT: &str = "withoutContent";
+
 /// Whether a request is one the replay check runs again.
 fn logged(op: &str) -> bool {
     !matches!(
         op,
-        "reads"
+        WITHOUT_CONTENT
+            | "reads"
             | "info"
             | "callsBegin"
             | "missedFiles"
@@ -2003,6 +2008,12 @@ impl Worker {
         let ticket = self.next_ticket;
         let mut lines = String::new();
         let mut sent = Vec::with_capacity(reqs.len());
+        // Made again to see what it does without this content: the replay check needn't.
+        let gone: Vec<String> = brrrty_js::traps::gone()
+            .iter()
+            .filter_map(|&ptr| self.table.filled_id(ptr))
+            .map(|id| id.to_string())
+            .collect();
         {
             let mut routes = locked(&self.mux.routes);
             for req in reqs {
@@ -2014,8 +2025,13 @@ impl Worker {
                 if let Some(ms) = brrrty_js::clock::stopped() {
                     let _ = write!(lines, "\"now\":{ms},");
                 }
+                let mut op = req.op;
+                if !gone.is_empty() {
+                    op = WITHOUT_CONTENT;
+                    let _ = write!(lines, "\"gone\":[{}],", gone.join(","));
+                }
                 let mut nth = None;
-                if logged(req.op)
+                if logged(op)
                     && let Some((n, handed)) =
                         brrrty_js::traps::next_call(req.op, req.handle.map_or(u64::MAX, u64::from))
                 {
@@ -2039,7 +2055,7 @@ impl Worker {
                 }
                 sent.push(Sent {
                     id,
-                    op: req.op,
+                    op,
                     handle: req.handle,
                     path: req.path.map(|p| p.to_string_lossy().into_owned()),
                     custom: req.custom.map(Box::from),
@@ -3279,6 +3295,12 @@ impl Worker {
                 .unwrap_or_default()
         };
         let (reads, traps) = (ids("itemReads"), ids("itemTraps"));
+        // `[[id, name], ...]`
+        let caught = reply.get("caught").and_then(Json::as_array);
+        let caught = |id: u32| {
+            let of = |x: &&Json| x.get(0).and_then(Json::as_u64) == Some(u64::from(id));
+            caught?.iter().find(of)?.get(1)?.as_str()
+        };
         for (list, filled) in [(reads, true), (traps, false)] {
             for id in list {
                 if let Some(brrrty_js::Value::Object(o)) = self.table.object_at(id) {
@@ -3287,9 +3309,12 @@ impl Worker {
                     // the page renders again once the content is sent. This
                     // doesn't depend on the table's state now: other replies
                     // may have changed it since the request went out.
-                    brrrty_js::traps::note_function_read(ptr, filled);
+                    brrrty_js::traps::note_function_read(ptr, filled, caught(id));
                 }
             }
+        }
+        if reply.get("runner").is_some() {
+            brrrty_js::traps::note_varies();
         }
         if reply.get("itemTraps").is_some() {
             self.table.wants_content = true;

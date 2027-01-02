@@ -7641,10 +7641,14 @@ fn build_once(
     // One that doesn't may have code that 11ty highlights.
     let all_pages_render =
         !has_error(&report) && report.refused.is_empty() && layout_refusals.is_empty();
-    let surely_before = |a: usize, b: usize| match (&add_orders, &order_unknown.pages) {
-        (_, None) => page_template[a] < page_template[b],
-        (Some(orders), Some(_)) => orders.always_visited_before(page_entry[a], page_entry[b]),
-        (None, Some(_)) => false,
+    let surely_before: content::SurelyBefore = {
+        let (orders, unknown) = (add_orders.clone(), order_unknown.pages.is_some());
+        let (template, entry) = (page_template.clone(), page_entry.clone());
+        Arc::new(move |a: usize, b: usize| match &orders {
+            _ if !unknown => template[a] < template[b],
+            Some(orders) => orders.always_visited_before(entry[a], entry[b]),
+            None => false,
+        })
     };
     let contents = content::render_all(
         content::With {

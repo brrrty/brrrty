@@ -112,6 +112,14 @@ function freshState() {
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // Each read of content that wasn't there, in order: the item's id, and what messages call the
+    // site's function that gave a value all the same, if one did (see `noteCaught`).
+    contentTraps: [],
+    // One of Brrrty's runners ran: what it does without content follows from the template it was given.
+    runner: false,
+    // The items whose content this request doesn't get, though it is there: Brrrty asks what the
+    // function does without it.
+    gone: null,
     // The function a refusal is about, where its message lacks the place (see `refuserNamed`).
     refuser: null,
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -10202,12 +10210,14 @@ async function renderWith(t, data, first, scope, follows) {
     }
   } catch (e) {
     setLiveRoot(before);
+    noteCaught(0, false, () => renderNamed(inst).name);
     const failed = renderRefusal(inst, scope);
     if (failed) return failed;
     throw e;
   }
   if (writesTracked) noteEscapes([value]);
   setLiveRoot(before);
+  noteCaught(0, true, () => renderNamed(inst).name);
   const failed = renderRefusal(inst, scope);
   if (failed) return failed;
   let text;
@@ -10385,6 +10395,8 @@ function fillContent(req) {
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
       const s = S();
+      const without = s.gone?.has(id) ? unfilledContent.get(o).find(([name]) => name === k)[1]?.get : undefined;
+      if (without !== undefined) return without.call(o);
       s.itemReadIds.add(id);
       s.noteChanges?.();
       return v;
@@ -10420,7 +10432,10 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, wh
     }
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
-      if (id !== undefined) S().itemTrapIds.add(id);
+      if (id !== undefined) {
+        S().itemTrapIds.add(id);
+        S().contentTraps.push({ id, caughtBy: null });
+      }
     }
     throw refuse(why);
   };
@@ -11013,6 +11028,11 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
   S().refusedInCall = null;
   S().inFunction = true;
+  const trapsBefore = S().contentTraps.length;
+  const noteTraps = (returned) => {
+    if (ownRunners.has(fn)) S().runner = true;
+    else noteCaught(trapsBefore, returned, () => functionName(fn));
+  };
   // What the call before it in the expression made and no one else holds, as this call's input.
   const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : undefined;
   // One that was lent has gone to Brrrty another way by now, where a change wouldn't show: the call
@@ -11040,6 +11060,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
+    noteTraps(false);
     const failed = callRefusal(fn);
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     throw e;
@@ -11118,6 +11139,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     S().liveOwn = null;
     lists?.ended();
     const followedOwn = page !== null && S().mine !== null ? followOwn(page.data, S().mine) : null;
+    noteTraps(true);
     const failed = callRefusal(fn);
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
@@ -11348,6 +11370,45 @@ function safeStringText(v) {
     // Not one.
   }
   return undefined;
+}
+
+// The config's filters and shortcodes, by what they are registered as.
+const registeredAs = new WeakMap();
+
+// Brrrty's own runners. What they return says nothing about the site's functions they call, which
+// are looked at where they are called (`noteInner`).
+const ownRunners = new WeakSet();
+
+const functionName = (fn) => registeredAs.get(fn) ?? fnNamed(fn).name;
+
+// A function of the site's (what messages call it: `name`) ended. It caught the error of each content
+// read since the `from`th that threw, if it returned; else of all but the last, which it may have
+// passed on.
+function noteCaught(from, returned, name) {
+  const { contentTraps } = S();
+  const end = contentTraps.length - (returned ? 0 : 1);
+  for (let i = from; i < end; i++) contentTraps[i].caughtBy ??= name();
+}
+
+// Calls the site's function `fn` from inside a runner, by `run`, and notes what it caught.
+function noteInner(fn, run) {
+  const from = S().contentTraps.length;
+  const ended = (returned) => noteCaught(from, returned, () => functionName(fn));
+  const gave = (value) => {
+    ended(true);
+    return value;
+  };
+  const threw = (e) => {
+    ended(false);
+    throw e;
+  };
+  let value;
+  try {
+    value = run();
+  } catch (e) {
+    return threw(e);
+  }
+  return value && typeof value.then === "function" ? value.then(gave, threw) : gave(value);
 }
 
 // Why a call that just ran can't be used, if it can't.
@@ -12876,6 +12937,12 @@ async function handle(req) {
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
+      for (const f of reply?.functions ?? []) {
+        if (typeof f?.fn === "function" && (f.kind === "filter" || f.kind === "shortcode" || f.kind === "pairedShortcode")) {
+          registeredAs.set(f.fn, `the ${f.kind === "filter" ? "filter" : "shortcode"} \`${f.name}\``);
+        }
+        if (f?.kind?.endsWith("Runner")) ownRunners.add(f.fn);
+      }
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -13808,6 +13875,7 @@ function beginRequest(req, overlapped) {
   s.slot = undefined;
   s.pageOwner = null;
   s.reached = new WeakSet();
+  s.gone = Array.isArray(req.gone) ? new Set(req.gone) : null;
   if (sentMayBeOld) {
     s.handed = new WeakSet();
     s.refusedInCall = null;
@@ -13872,7 +13940,16 @@ function finishRequest(req, run, reply) {
     if (reply.refused !== undefined) reply.refuser = s.refuser;
     s.refuser = null;
   }
+  const { contentTraps, runner } = s;
+  s.contentTraps = [];
+  s.runner = false;
   if (s.itemReadIds.size || s.itemTrapIds.size) {
+    const caught = new Map();
+    for (const { id, caughtBy } of contentTraps) if (caughtBy !== null) caught.set(id, caughtBy);
+    // A read that went on to throw has 11ty stop the page, whatever another one caught.
+    for (const { id, caughtBy } of contentTraps) if (caughtBy === null) caught.delete(id);
+    if (caught.size) reply.caught = [...caught];
+    if (runner && contentTraps.length) reply.runner = true;
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
     s.itemReadIds.clear();
