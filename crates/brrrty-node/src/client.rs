@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars};
+use brrrty_js::functions::{
+    Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, MarkdownReloads, Moment, PrismLoad, PrismStep,
+    Vars,
+};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
@@ -1193,6 +1196,41 @@ impl SentVars {
     }
 }
 
+fn prism_steps(h: &Json) -> Vec<PrismStep> {
+    let steps = h.get("steps").and_then(Json::as_array);
+    steps
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let Some(id) = step.get(0).and_then(Json::as_str) else {
+                return PrismStep::Block;
+            };
+            let how = match step.get(1).and_then(Json::as_str) {
+                Some("once") => PrismLoad::Once,
+                Some("always") => PrismLoad::Always,
+                _ => PrismLoad::Maybe,
+            };
+            PrismStep::Load(id.to_string(), how)
+        })
+        .collect()
+}
+
+fn markdown_reloads(r: &Json) -> MarkdownReloads {
+    let names = |list: &Json| -> Vec<String> {
+        let list = list.as_array().into_iter().flatten();
+        list.filter_map(|n| n.as_str().map(str::to_string))
+            .collect()
+    };
+    let after = r.get("after").and_then(Json::as_object);
+    MarkdownReloads {
+        after: (after.into_iter().flatten())
+            .map(|(id, list)| (id.clone(), names(list)))
+            .collect(),
+        first: r.get("first").map(names).unwrap_or_default(),
+        times: r.get("times").and_then(Json::as_u64).unwrap_or(1) as usize,
+    }
+}
+
 /// The list a reply's `reordered` is about, and the same in its new order.
 #[allow(clippy::type_complexity)]
 fn reordered(
@@ -2364,6 +2402,9 @@ impl Worker {
                     asked_yaml: is("asked"),
                     front_matter: (h.get("needs").and_then(Json::as_str))
                         .map(|language| (language.to_string(), is("yaml"))),
+                    steps: prism_steps(h),
+                    reloads: h.get("reloads").map(|r| Arc::new(markdown_reloads(r))),
+                    more: is("more"),
                 });
             }
             let moved = frame.head.get("reordered").cloned();
@@ -4749,6 +4790,14 @@ impl JsRuntime for Worker {
 
     fn only_gives_json(&mut self, f: FnHandle) -> bool {
         matches!(self.what_read(f, "onlyJson"), Some(Value::Bool(true)))
+    }
+
+    fn print_of(&mut self, f: FnHandle, dated: bool) -> Option<String> {
+        let what = if dated { "datedPrint" } else { "print" };
+        let Value::String(print) = self.what_read(f, what)? else {
+            return None;
+        };
+        Some(print.to_string())
     }
 
     fn proof_takes_safe_strings(&mut self) -> bool {

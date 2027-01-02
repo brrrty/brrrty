@@ -4512,6 +4512,43 @@ fn may_show(path: &[String], key: &str, plain: &PlainReads<'_>) -> bool {
     collection || leads(path) || in_data(path)
 }
 
+/// The warning on a `{% highlight %}` at `line` of `template` whose code plugin 2.0's Liquid
+/// tag leaves out, as it does in 11ty.
+fn dropped_code_warning(
+    langs: &Langs<'_>,
+    prepared: &[Prepared],
+    template: &str,
+    line: usize,
+) -> Problem {
+    let name = Path::new(template);
+    // A page's and a layout's lines count from their body.
+    let (path, offset) = prepared
+        .iter()
+        .find_map(|p| {
+            if p.source.shown == name {
+                return Some((p.source.shown.clone(), p.source.body_line));
+            }
+            let l = p.layouts().iter().find(|l| l.shown == name)?;
+            Some((l.shown.clone(), l.body_line))
+        })
+        .unwrap_or_else(|| {
+            let shown = name
+                .is_absolute()
+                .then(|| langs.liquid_loader.shown(name))
+                .flatten();
+            (shown.unwrap_or_else(|| name.to_path_buf()), 0)
+        });
+    Problem::warning(
+        codes::SYNTAX_HIGHLIGHT_EMPTY,
+        "`{% highlight %}` writes an empty block, so the code in it isn't on the page",
+    )
+    .with_path(path)
+    .at(line + offset, 1)
+    .with_help(
+        "11ty writes the same with this version of @11ty/eleventy-plugin-syntaxhighlight. Version 3.2.2 or later writes the code",
+    )
+}
+
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
     crate::trace::phase("build done");
@@ -5289,6 +5326,8 @@ fn build_once(
         all.extend(found.iter().cloned());
         p.with_mutations(&all)
     });
+    // The templates and lines of the `{% highlight %}` tags whose code was left out.
+    let dropped_code: Arc<Mutex<BTreeSet<(String, usize)>>> = Arc::default();
     // `{% highlight %}`, from the syntax highlighting plugin.
     // A paired `highlight` shortcode of the site's own replaces the plugin's tag, as the later
     // registration does in 11ty: it gets the evaluated language, and the fence it returns is
@@ -5303,10 +5342,14 @@ fn build_once(
         && !user_highlight
     {
         let plugin = Arc::new(plugin.clone());
+        let dropped_code = dropped_code.clone();
         engine.register_raw_block(
             "highlight",
-            Arc::new(move |args: &str, body: &str| {
+            Arc::new(move |at, args: &str, body: &str| {
                 use brrrty_liquid::{ErrorKind, TagError};
+                if plugin.liquid_tag_drops(body) {
+                    lock(&dropped_code).insert((at.template.to_string(), at.line));
+                }
                 plugin.liquid_tag(args, body).map_err(|e| {
                     let (code, message, help) = e.parts("this `{% highlight %}`");
                     TagError {
@@ -8311,6 +8354,10 @@ fn build_once(
         }
         _ => None,
     });
+    let _keeping = js_calls
+        .as_ref()
+        .filter(|_| !mode.dry_run && !mode.survey && !report.has_errors())
+        .and_then(|c| c.keep_calls());
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.
@@ -8898,6 +8945,11 @@ fn build_once(
     }
     for p in unwritten_refusals {
         report_problem(&mut report, p);
+    }
+    for (template, line) in lock(&dropped_code).iter() {
+        report
+            .problems
+            .push(dropped_code_warning(&langs, &prepared, template, *line));
     }
     if strict && has_error(&report) {
         return finish(report, strict, start);

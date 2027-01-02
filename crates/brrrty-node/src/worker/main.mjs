@@ -1472,6 +1472,7 @@ function pathHash(file) {
 // Only for the functions the config gave as it loaded, before there was a page. One made later may
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
+luxonPrint = luxonText;
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
 isGlobalTo = meansGlobal;
 nunjucksSafeString = siteSafeString;
@@ -13092,6 +13093,7 @@ async function handle(req) {
         return { ok: null };
       }
       if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.print === true || req.datedPrint === true) return { ok: printOf(getHandle(req.handle), req.datedPrint === true) };
       if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
@@ -13781,7 +13783,7 @@ function finishRequest(req, run, reply) {
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   if (s.unproven) reply.unproven = true;
-  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
+  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined || s.highlighted.steps !== undefined)) reply.highlighted = s.highlighted;
   let clock = null;
   if (calling) {
     s.clockFeed = null;
@@ -13877,6 +13879,7 @@ function finishRequest(req, run, reply) {
 }
 
 recordImageBuiltIns();
+noteBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.

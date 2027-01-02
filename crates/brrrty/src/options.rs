@@ -102,6 +102,9 @@ fn options_for(
     if let Some(w) = watch.as_ref().filter(|_| asked.is_none()) {
         w.skip_check();
     }
+    if let Some(w) = &watch {
+        w.keep_calls();
+    }
     let cli_dirs = (
         flags
             .input

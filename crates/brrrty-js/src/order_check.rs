@@ -34,6 +34,30 @@ struct Build {
     made: BTreeSet<PathBuf>,
     /// See [`stamped`].
     stamps: HashSet<(PathBuf, Stamp)>,
+    /// See [`keep_calls`].
+    keeps: Option<Keeps>,
+}
+
+/// Where a build keeps what proven functions gave, for a later one that leaves the check out.
+#[derive(Clone, Debug)]
+pub struct Keeps {
+    pub file: PathBuf,
+    /// The record of the check that this build makes if it runs the check.
+    pub new: u64,
+    /// The record that says this build can leave the check out.
+    pub old: Option<u64>,
+    /// Writes the file whole or not at all; whether it did.
+    pub write: fn(&Path, &[u8]) -> bool,
+}
+
+/// What [`kept_calls`] gives.
+pub struct KeptCalls {
+    pub file: PathBuf,
+    /// The record that the answers belong to: those of another are not to be used.
+    pub record: u64,
+    /// The build may use the answers that are there. Else it only writes its own.
+    pub reads: bool,
+    pub write: fn(&Path, &[u8]) -> bool,
 }
 
 /// What a build's calls of the config's functions were.
@@ -150,6 +174,27 @@ pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked
     builds().insert(key, build);
 }
 
+/// The build keeps what proven functions gave. For after [`skip`], if that is called.
+pub fn keep_calls(root: &Path, keeps: Keeps) {
+    builds().entry(key(root)).or_default().keeps = Some(keeps);
+}
+
+/// Where what proven functions gave is kept, if anywhere. An answer follows from the site's code and
+/// all that code follows from, and the record of the order check is what says that none of it changed.
+/// So an answer belongs to one record, and only a build that leaves the check out for it uses it.
+pub fn kept_calls(root: &Path) -> Option<KeptCalls> {
+    let builds = builds();
+    let build = builds.get(&key(root))?;
+    let keeps = build.keeps.clone()?;
+    let old = keeps.old.filter(|_| build.skips);
+    Some(KeptCalls {
+        file: keeps.file,
+        record: old.unwrap_or(keeps.new),
+        reads: old.is_some(),
+        write: keeps.write,
+    })
+}
+
 /// Whether the build leaves the check out.
 pub fn skipped(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.skips)
@@ -159,12 +204,19 @@ pub fn skipped(root: &Path) -> bool {
 /// project. `false` when it runs the check already.
 pub fn needed(root: &Path) -> bool {
     let key = key(root);
-    let Some(build) = builds()
-        .get_mut(&key)
-        .filter(|b| b.skips)
-        .map(std::mem::take)
-    else {
-        return false;
+    let build = {
+        let mut builds = builds();
+        let Some(b) = builds.get_mut(&key).filter(|b| b.skips) else {
+            return false;
+        };
+        let keeps = b.keeps.clone();
+        std::mem::replace(
+            b,
+            Build {
+                keeps,
+                ..Build::default()
+            },
+        )
     };
     if build.serial {
         crate::serial::clear(root);
@@ -260,6 +312,15 @@ mod tests {
             lists: BTreeSet::new(),
         };
         skip(root, true, log.clone(), calls(1));
+        let keeps = Keeps {
+            file: "calls".into(),
+            new: 2,
+            old: Some(1),
+            write: |_, _| false,
+        };
+        keep_calls(root, keeps);
+        let kept = || kept_calls(root).map(|k| (k.record, k.reads));
+        assert_eq!(kept(), Some((1, true)));
         set_called(root, calls(2));
         assert_eq!(checked(root), Some(calls(1)));
         assert_eq!(called(root), calls(1));
@@ -267,6 +328,7 @@ mod tests {
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
+        assert_eq!(kept(), Some((2, false)));
         assert!(!skipped(root) && !crate::serial::requested(root));
         assert!(!needed(root));
         decided(root);
