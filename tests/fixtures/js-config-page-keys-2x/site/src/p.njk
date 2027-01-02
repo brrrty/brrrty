@@ -1,0 +1,13 @@
+---
+date: 2020-03-09
+list: [x, y]
+tags: a
+pagination:
+  data: list
+  size: 1
+eleventyComputed:
+  page:
+    mine: "{{ page.url }}"
+---
+dump={{ page | dump | safe }}
+keys={{ page | keynames }}

@@ -13996,6 +13996,194 @@ fn transforms_get_the_moved_path_before_eleventy_3() {
     }
 }
 
+/// Before 3.0.0-alpha.6 every `outputPath` starts with the output folder as the config or
+/// `--output` wrote it, without the slashes at its end; from there on always with `./` (probed on
+/// 1.0.2, 2.0.1, 3.0.0-alpha.5, alpha.14, 3.1.0 and 3.1.8, corpus `probe/1721b`).
+#[test]
+fn output_paths_start_with_the_output_folder_as_written_before_eleventy_3() {
+    if !has_node() {
+        return;
+    }
+    for (written, flag, old, new) in [
+        ("", "", "_site", "./_site"),
+        ("_site", "", "_site", "./_site"),
+        ("_site/", "", "_site", "./_site"),
+        ("./_site", "", "./_site", "./_site"),
+        ("./_site/", "", "./_site", "./_site"),
+        ("./out/_site", "", "./out/_site", "./out/_site"),
+        ("./_site", "_site/cli", "_site/cli", "./_site/cli"),
+        ("_site", "./_site/cli", "./_site/cli", "./_site/cli"),
+    ] {
+        let output = match written {
+            "" => String::new(),
+            dir => format!(r#", output: "{dir}""#),
+        };
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addTransform("t", (content, o) => `${{content}}[${{o}}]`);
+  return {{ dir: {{ input: "src"{output} }} }};
+}};
+"#
+        );
+        let flag_arg = format!("--output={flag}");
+        let args: &[&str] = if flag.is_empty() { &[] } else { &[&flag_arg] };
+        for (version, shown) in [
+            ("1.0.2", old),
+            ("2.0.1", old),
+            ("3.0.0-alpha.5", old),
+            ("3.0.0-alpha.6", new),
+            ("3.1.8", new),
+        ] {
+            let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            let (t, o) = build_with(
+                &[
+                    ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                    (".eleventy.js", config.as_str()),
+                    ("src/a.liquid", "---\ntags: a\n---\na"),
+                    (
+                        "src/index.liquid",
+                        "{{ page.outputPath }} {% for i in collections.a %}{{ i.outputPath }} {{ i.data.page.outputPath }}{% endfor %}",
+                    ),
+                ],
+                args,
+            );
+            let case = format!("{version}, output {written:?}, --output {flag:?}");
+            assert!(o.status.success(), "{case}: {}", text(&o));
+            let item = format!("{shown}/a/index.html");
+            assert_eq!(
+                fs::read_to_string(t.path().join(new).join("index.html")).unwrap(),
+                format!("{shown}/index.html {item} {item}[{shown}/index.html]"),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// `eleventy.after` gets a moved page's `outputPath` as the function set it, with or without the
+/// `./`, whichever way the output folder is written (probed on 2.0.1, 3.0.0-alpha.5, alpha.14,
+/// 3.1.0 and 3.1.8, corpus `probe/1721b`).
+#[test]
+fn after_handlers_get_a_moved_path_as_the_function_set_it() {
+    if !has_node() {
+        return;
+    }
+    for version in ["2.0.1", "3.0.0-alpha.5", "3.0.0-alpha.14", "3.1.8"] {
+        for output in ["_site", "./_site"] {
+            let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            let config = format!(
+                r#"module.exports = function (c) {{
+  c.addCollection("moved", (col) => {{
+    for (const p of col.getFilteredByTag("bare")) p.outputPath = "_site/bare.html";
+    for (const p of col.getFilteredByTag("dot")) p.outputPath = "./_site/dot.html";
+    return [];
+  }});
+  c.on("eleventy.after", ({{ results }}) => {{
+    require("node:fs").writeFileSync("_site/results.txt", results.map((r) => r.outputPath).sort().join(" "));
+  }});
+  return {{ dir: {{ input: "src", output: "{output}" }} }};
+}};
+"#
+            );
+            let (t, o) = build_with(
+                &[
+                    ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                    (".eleventy.js", config.as_str()),
+                    ("src/a.liquid", "---\ntags: bare\n---\na"),
+                    ("src/b.liquid", "---\ntags: dot\n---\nb"),
+                ],
+                &[],
+            );
+            let case = format!("{version}, output {output}");
+            assert!(o.status.success(), "{case}: {}", text(&o));
+            let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+            assert_eq!(
+                read("results.txt"),
+                "./_site/dot.html _site/bare.html",
+                "{case}"
+            );
+            assert_eq!(
+                (read("bare.html"), read("dot.html")),
+                ("a".into(), "b".into()),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The keys of `page` in each version's order. On a paginated page, 2.0.0-canary.9 to 3.1.0 list
+/// those set for that page first (probed on 1.0.2, 2.0.1, 3.0.0-alpha.5, alpha.14, 3.1.0 and
+/// 3.1.8, corpus `probe/1721b` and `1721c`).
+#[test]
+fn page_keys_are_in_each_versions_order() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("keynames", (o) => Object.keys(o).join(","));
+  return { dir: { input: "src" } };
+};
+"#;
+    let paginated = "---\nlist: [x, y]\npagination:\n  data: list\n  size: 1\n";
+    let computed = format!(
+        "{paginated}eleventyComputed:\n  page:\n    mine: m\n---\n{{{{ page | keynames }}}}"
+    );
+    let paginated = format!("{paginated}---\n{{{{ page | keynames }}}}");
+    const STEM: &str = "inputPath,fileSlug,filePathStem,outputFileExtension";
+    for (version, keys, first) in [
+        ("1.0.2", format!("date,{STEM}"), false),
+        ("2.0.1", format!("date,{STEM},templateSyntax"), true),
+        (
+            "3.0.0-alpha.5",
+            format!("date,{STEM},templateSyntax,rawInput"),
+            true,
+        ),
+        (
+            "3.0.0-alpha.14",
+            format!("date,{STEM},templateSyntax,rawInput"),
+            true,
+        ),
+        (
+            "3.1.0",
+            format!("{STEM},templateSyntax,date,rawInput"),
+            true,
+        ),
+        (
+            "3.1.8",
+            format!("{STEM},templateSyntax,date,rawInput"),
+            false,
+        ),
+    ] {
+        let pkg = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", pkg.as_str()),
+                (".eleventy.js", config),
+                ("src/index.liquid", "{{ page | keynames }}"),
+                ("src/pag.liquid", paginated.as_str()),
+                ("src/comp.liquid", computed.as_str()),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(
+            read("index.html"),
+            format!("{keys},url,outputPath"),
+            "{version}"
+        );
+        for n in ["", "1/"] {
+            let page = read(&format!("pag/{n}index.html"));
+            let comp = read(&format!("comp/{n}index.html"));
+            if first {
+                assert_eq!(page, format!("url,outputPath,{keys}"), "{version}");
+                assert_eq!(comp, format!("url,outputPath,mine,{keys}"), "{version}");
+            } else {
+                assert_eq!(page, format!("{keys},url,outputPath"), "{version}");
+            }
+        }
+    }
+}
+
 /// Two pages moved to one path collide, as in 11ty, which checks after the callbacks.
 #[test]
 fn js_collection_moving_two_pages_to_one_path_collides() {
