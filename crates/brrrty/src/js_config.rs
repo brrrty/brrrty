@@ -647,16 +647,17 @@ pub fn apply(
     }
 
     if let Some(Value::Object(o)) = val("globalData") {
+        // What the functions gave after the build's `before` handlers, whose place is in `o`.
+        let late = get(v, "lateGlobalData");
         for (k, x) in o.iter() {
             if config.global_data.contains_key(k) {
                 continue;
             }
-            match brrrty_core::config_global_value(
-                k,
-                x,
-                refused_in(&loaded, &["values", "globalData", k]),
-                &shown,
-            ) {
+            let (x, at): (_, &[&str]) = match late.and_then(|l| get(l, k)) {
+                Some(x) => (x, &["lateGlobalData", k]),
+                None => (x, &["values", "globalData", k]),
+            };
+            match brrrty_core::config_global_value(k, x, refused_in(&loaded, at), &shown) {
                 Ok(x) => {
                     config.global_data.insert(k.clone(), x);
                 }

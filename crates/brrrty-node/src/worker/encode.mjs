@@ -562,7 +562,9 @@ function itemText(isList, key, value, text) {
 // `holding`: which of its lists and objects 11ty's pages hold themselves (`heldByPages`): the `parts`
 // its merge of the data doesn't copy, `all` (what a function of the config gave the data), or `none`
 // (what a filter gave a template, which writes it as text).
-function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null, holding = "parts", namedLists = false) {
+// `later`: given an `add(key, value)`, which encodes `value` as one more key of the object `value` was,
+// once that is encoded and the site's code has run since.
+function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null, holding = "parts", namedLists = false, later = null) {
   const held = holding === "none" ? null : heldByPages;
   const whole = holding === "all";
   const stack = [];
@@ -899,5 +901,19 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     if (matches(value, again, false)) return again;
     comparison = 0;
   }
-  return enc(value, false);
+  const wire = enc(value, false);
+  if (later !== null) {
+    later.add = (key, more) => {
+      // The object ends after its new key, so it gives its own index back. What was finished before
+      // may have changed since, so nothing refers to it.
+      finished--;
+      seen.clear();
+      kept.length = 0;
+      path.push(key);
+      wire.$o.push([key, enc(more, false)]);
+      path.pop();
+      finished++;
+    };
+  }
+  return wire;
 }

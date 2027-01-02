@@ -12862,7 +12862,7 @@ async function handle(req) {
     case "configLoad": {
       keptKeys = req.kept.map((keys) => new Set(keys));
       keepsState = req.keepsState === true;
-      const reply = await loadConfig(req.path, req.cli, req.writes === true);
+      const { reply, finish } = await loadConfig(req.path, req.cli, req.writes === true);
       lookedAt.clear();
       keepFound();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
@@ -12871,10 +12871,23 @@ async function handle(req) {
         await watching;
         stopWatcher();
       }
-      rebaselineProtos();
-      startTimeZone = process.env.TZ;
+      const baseline = () => {
+        rebaselineProtos();
+        startTimeZone = process.env.TZ;
+      };
+      baseline();
+      const later = {};
+      const wire = encodeValue(reply, register, false, false, null, null, "parts", false, later);
+      // All that the config gave is settled: the `before` handlers may run, and what they change is
+      // a change made since, as where they run in the build.
+      if (finish !== null) {
+        await finish.start();
+        const same = protosSame() && !definedOnProto && !definedOnWatched && process.env.TZ === startTimeZone;
+        later.add("lateGlobalData", await finish.globalData());
+        if (same) baseline();
+      }
       encodedLive = false;
-      const okText = JSON.stringify(encodeValue(reply, register));
+      const okText = JSON.stringify(wire);
       configHandles = handles.length;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
