@@ -269,14 +269,38 @@ impl EleventyVersion {
         self.major() < 3 || self.prerelease("3.0.0-alpha.").is_some_and(|n| n < 15)
     }
 
+    /// The number of a `2.0.0-canary.<n>`, which came between 1.x and 2.0.0.
+    fn canary_2(&self) -> Option<u64> {
+        self.prerelease("2.0.0-canary.")
+    }
+
+    /// Whether `page` has `templateSyntax`: from 2.0.0-canary.5 (read in `src/Template.js` at the
+    /// 11ty tags; output probed on 1.0.2 and 2.0.1).
+    pub fn page_has_template_syntax(&self) -> bool {
+        self.major() >= 2 && self.canary_2().is_none_or(|n| n >= 5)
+    }
+
+    /// Whether a paginated page's `page` lists the keys set for that page (`url`, `outputPath`
+    /// and computed ones) before the template's: from 2.0.0-canary.9, the first with `ProxyWrap`
+    /// in `src/Plugins/Pagination.js`, until 3.1.1 turned it round (11ty/eleventy#3849). Read at
+    /// the 11ty tags; output probed on 1.0.2, 2.0.1, 3.0.0-alpha.5, alpha.14, 3.1.0 and 3.1.8.
+    pub fn lists_a_paginated_pages_own_keys_first(&self) -> bool {
+        let mut numbers = (self.raw.split(['.', '-'])).map(|n| n.parse::<u64>().unwrap_or(0));
+        let mut next = || numbers.next().unwrap_or(0);
+        let version = (next(), next(), next());
+        let before_3_1_1 = version < (3, 1, 1) || self.raw.starts_with("3.1.1-");
+        self.major() >= 2 && self.canary_2().is_none_or(|n| n >= 9) && before_3_1_1
+    }
+
     /// Whether `page` has `rawInput`: from 3.0.0-alpha.5 (read in `src/Template.js`; output
     /// probed on 2.0.1, alpha.1 and alpha.5).
     pub fn page_has_raw_input(&self) -> bool {
         self.major() >= 3 && self.prerelease("3.0.0-alpha.").is_none_or(|n| n >= 5)
     }
 
-    /// Whether `outputPath` starts with `./` for an output folder in the project: from
-    /// 3.0.0-alpha.6 (probed on 2.0.1 and 3.0.0-alpha.1, .5, .6 and .7).
+    /// Whether `outputPath` always starts with `./` for an output folder in the project: from
+    /// 3.0.0-alpha.6 (probed on 2.0.1 and 3.0.0-alpha.1, .5, .6 and .7). Before, it starts with
+    /// the folder as the config or `--output` wrote it.
     pub fn output_paths_start_with_dot(&self) -> bool {
         self.major() >= 3 && self.prerelease("3.0.0-alpha.").is_none_or(|n| n >= 6)
     }
@@ -628,6 +652,33 @@ mod eleventy_version_tests {
             assert_eq!(v.sets_page_date_first(), date_first, "{raw}");
             assert_eq!(v.page_has_raw_input(), raw_input, "{raw}");
             assert_eq!(v.output_paths_start_with_dot(), dot, "{raw}");
+        }
+    }
+
+    #[test]
+    fn knows_which_keys_page_has_and_lists_first() {
+        for (raw, syntax, own_first) in [
+            ("1.0.2", false, false),
+            ("2.0.0-canary.4", false, false),
+            ("2.0.0-canary.5", true, false),
+            ("2.0.0-canary.8", true, false),
+            ("2.0.0-canary.9", true, true),
+            ("2.0.1", true, true),
+            ("3.0.0-alpha.5", true, true),
+            ("3.0.1-alpha.5", true, true),
+            ("3.1.0", true, true),
+            ("3.1.1-beta.3", true, true),
+            ("3.1.1", true, false),
+            ("3.1.8", true, false),
+            ("4.0.0-alpha.1", true, false),
+        ] {
+            let v = EleventyVersion::new(raw);
+            assert_eq!(v.page_has_template_syntax(), syntax, "{raw}");
+            assert_eq!(
+                v.lists_a_paginated_pages_own_keys_first(),
+                own_first,
+                "{raw}"
+            );
         }
     }
 

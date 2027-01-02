@@ -8,7 +8,7 @@ use brrrty_js::Value;
 use brrrty_js::runtime::Hook;
 
 use crate::frontmatter::Data;
-use crate::options::CustomExtension;
+use crate::options::{CustomExtension, normalize};
 use crate::problem::{Problem, codes};
 use crate::render::DataEngine;
 use crate::templates::{Langs, PageText, TplError};
@@ -393,14 +393,14 @@ pub(crate) fn moved_to(
     output_path: &str,
     allow_missing: bool,
 ) -> Result<PathBuf, Problem> {
-    // Before 3.0.0-alpha.6 `output_shown` has no `./`, and a function may still write one.
-    let named = match output_path.strip_prefix("./") {
-        Some(bare) if !output_shown.starts_with("./") => bare,
-        _ => output_path,
+    // The function may write the folder another way than 11ty does, like with or without a `./`.
+    let named = normalize(Path::new(output_path));
+    let rel = named.strip_prefix(normalize(Path::new(output_shown))).ok();
+    let inside = |r: &&Path| {
+        r.components().all(|c| matches!(c, Component::Normal(_)))
+            && (r.components().next().is_some() || output_path.ends_with('/'))
     };
-    let rel = named.strip_prefix(output_shown).map(Path::new);
-    let Some(rel) = rel.filter(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
-    else {
+    let Some(rel) = rel.filter(inside) else {
         return Err(Problem::error(
             codes::OUTPUT_ESCAPES,
             format!("a collection function set this page's `outputPath` to `{output_path}`, outside the output folder"),
@@ -1207,14 +1207,26 @@ mod tests {
 mod moved_tests {
     use super::*;
 
-    /// Before 11ty 3.0.0-alpha.6 `outputPath` has no `./`, and a function may set either form.
+    /// 11ty writes the page where the path leads, however it spells the output folder.
     #[test]
-    fn a_moved_page_may_keep_the_dot_where_output_paths_have_none() {
-        for path in ["_site/x.html", "./_site/x.html"] {
-            let to = moved_to(Path::new("a.md"), "_site/", path, false).unwrap();
-            assert_eq!(to, Path::new("x.html"), "{path}");
+    fn a_moved_page_may_spell_the_output_folder_either_way() {
+        for shown in ["_site/", "./_site/"] {
+            for path in ["_site/x.html", "./_site/x.html", "./_site/y/../x.html"] {
+                let to = moved_to(Path::new("a.md"), shown, path, false).unwrap();
+                assert_eq!(to, Path::new("x.html"), "{shown} {path}");
+            }
+            for path in [
+                "_site",
+                "./_site",
+                "x.html",
+                "./_site/../x.html",
+                "_site2/x.html",
+            ] {
+                let refused = moved_to(Path::new("a.md"), shown, path, true);
+                assert!(refused.is_err(), "{shown} {path}");
+            }
         }
-        let to = moved_to(Path::new("a.md"), "./_site/", "./_site/x.html", false).unwrap();
+        let to = moved_to(Path::new("a.md"), "./", "x.html", false).unwrap();
         assert_eq!(to, Path::new("x.html"));
     }
 }
