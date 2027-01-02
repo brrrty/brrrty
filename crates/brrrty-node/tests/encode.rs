@@ -594,10 +594,12 @@ fn plain_data_with_shared_parts_crosses_as_json() {
     let same = |a: &Value, b: &Value| match (a, b) {
         (Value::Array(a), Value::Array(b)) => std::sync::Arc::ptr_eq(a, b),
         (Value::Object(a), Value::Object(b)) => std::sync::Arc::ptr_eq(a, b),
+        // value-wildcard-ok: only lists and objects can be shared.
         _ => false,
     };
     let item = |v: &Value, i: usize| match v {
         Value::Array(a) => a[i].clone(),
+        // value-wildcard-ok: the test fails for anything that is not a list.
         v => panic!("{v:?}"),
     };
     let (one, two) = (get(&d.value, "one"), get(&d.value, "two"));
