@@ -408,9 +408,9 @@ struct Templ {
     order: OrderTemplate,
     /// The layouts its data names, by the names they are named with.
     order_layouts: Vec<(String, OrderLayout)>,
-    /// The JavaScript data files that apply to it, as 11ty finds them
-    /// (relative to the input folder).
-    js_data: Vec<PathBuf>,
+    /// The data files that apply to it and can change when 11ty adds it: the JavaScript ones,
+    /// and those of an added format whose parser waits (relative to the input folder).
+    order_data: Vec<PathBuf>,
     /// A JavaScript data file that didn't run applies to it.
     js_data_unrun: bool,
     pages: Pages,
@@ -457,12 +457,12 @@ impl OrderUnknown {
     fn of(templates: &[Templ], data: &DirDataIndex) -> OrderUnknown {
         // A file that waits as it loads holds all its templates up together: that moves none of them
         // where it covers every template.
-        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.js_data).collect();
+        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.order_data).collect();
         waiting.retain(|f| data.waits(f) != DataWait::None);
         waiting.sort();
         waiting.dedup();
         let moves = |f: &&PathBuf| {
-            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.js_data.contains(f))
+            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.order_data.contains(f))
         };
         let waiting = waiting.into_iter().find(moves).map(|f| slash_path(f));
         let clash = js_data_clash(templates);
@@ -477,7 +477,7 @@ impl OrderUnknown {
             }
             if let Some(file) = &waiting {
                 return Some(format!(
-                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a JavaScript data file that waits for something ({file}, as it loads or in its function) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
+                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a data file that waits for something ({file}, as it loads, in its function or in its `addDataExtension` parser) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
                 ));
             }
             clash.as_ref().map(|(a, b)| format!(
@@ -500,8 +500,8 @@ impl OrderUnknown {
 fn js_data_clash(templates: &[Templ]) -> Option<(String, String)> {
     let mut sets: Vec<&Vec<PathBuf>> = Vec::new();
     for t in templates {
-        if !t.js_data.is_empty() && !sets.contains(&&t.js_data) {
-            sets.push(&t.js_data);
+        if !t.order_data.is_empty() && !sets.contains(&&t.order_data) {
+            sets.push(&t.order_data);
         }
     }
     let shown = |p: &PathBuf| slash_path(p);
@@ -527,18 +527,18 @@ fn load_site(
     input_dir: String,
     timing: &'static Timing,
 ) -> Site {
-    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.js_data).collect();
+    let mut files: Vec<&Vec<PathBuf>> = templates.iter().map(|t| &t.order_data).collect();
     files.sort();
     files.dedup();
     let set = |(i, t): (usize, &Templ)| {
         let alone = |f: &PathBuf| data.waits(f) == DataWait::Call;
-        if t.order.unplaced.is_some() || t.js_data.iter().any(alone) {
+        if t.order.unplaced.is_some() || t.order_data.iter().any(alone) {
             SetOf::Alone(i)
-        } else if t.js_data.is_empty() {
+        } else if t.order_data.is_empty() {
             SetOf::NoFiles
         } else {
             files
-                .binary_search(&&t.js_data)
+                .binary_search(&&t.order_data)
                 .map_or(SetOf::Alone(i), SetOf::Files)
         }
     };
@@ -2610,7 +2610,11 @@ fn load_page_inner(
     })?;
     let order_files = shared.dir_data.files(rel);
     let js_files = || order_files.iter().filter(|f| is_js(&f.to_string_lossy()));
-    let js_data: Vec<PathBuf> = js_files().cloned().collect();
+    let order_data: Vec<PathBuf> = order_files
+        .iter()
+        .filter(|f| is_js(&f.to_string_lossy()) || shared.dir_data.waits(f) != DataWait::None)
+        .cloned()
+        .collect();
     // One that didn't run may set `tags` or `date`: the collections can't
     // be known at all.
     let js_data_unrun = js_files().any(|f| !shared.dir_data.ran(f));
@@ -2701,7 +2705,7 @@ fn load_page_inner(
             computed_tags,
             order: order_template.clone(),
             order_layouts: order_layouts.clone(),
-            js_data,
+            order_data,
             js_data_unrun,
             pages,
             date_problem: date_problem.clone(),
@@ -9255,7 +9259,7 @@ fn unplace_js_layouts(
         let timing = Timing::on_node(eleventy_major, node_major);
         // A JavaScript data file may wait for something outside too, and so may the layout: which
         // is done first isn't known.
-        let clash = templates.iter().any(|t| !t.js_data.is_empty())
+        let clash = templates.iter().any(|t| !t.order_data.is_empty())
             && layouts.values().any(|l| l.load == LoadTime::Outside);
         if !clash
             && crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing)

@@ -9015,6 +9015,15 @@ async function waits(promise) {
   return !settled;
 }
 
+// What a data file's function or its format's parser gave, which 11ty calls for each template:
+// one that waits puts that template after those that wait for less.
+async function calledValue(given, state) {
+  if (given !== null && typeof given === "object" && typeof given.then === "function") {
+    if (await waits(given)) state.waited = "call";
+  }
+  return await given;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
@@ -9058,13 +9067,13 @@ async function getDataValue(absolutePath, call, state) {
   if (custom) {
     // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
     // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
-    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
+    if (!custom.read) return await calledValue(custom.parser(absolutePath, absolutePath), state);
     let contents = fs.readFileSync(absolutePath, custom.encoding);
     if (typeof contents === "string") {
       contents = contents.trim();
       if (!contents) return {};
     }
-    return await custom.parser(contents, absolutePath);
+    return await calledValue(custom.parser(contents, absolutePath), state);
   }
   const imported = dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
   // Before 22.12 or so, Node itself reads any module's file without blocking, so there has to be a
@@ -9076,11 +9085,7 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = value(argument || {});
-    if (value !== null && typeof value === "object" && typeof value.then === "function") {
-      if (await waits(value)) state.waited = "call";
-    }
-    value = await value;
+    value = await calledValue(value(argument || {}), state);
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
