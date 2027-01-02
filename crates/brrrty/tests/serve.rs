@@ -1335,3 +1335,129 @@ fn data_and_includes_folders_outside_the_input_folder_rebuild() {
         assert_eq!(live.page(), "<p>two inc2</p>");
     });
 }
+
+/// What the site's own JavaScript writes into the input folder while it builds is not an edit
+/// (#1099): every rebuild loads the config again, which writes the file again, so taking that
+/// for a change rebuilds without end.
+#[test]
+fn a_config_that_writes_as_it_loads_rebuilds_only_on_a_save() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "index.md", "v0\n");
+    write(root, "package.json", "{\"type\":\"module\"}");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        "import fs from \"node:fs\";\nexport default function () {\n  fs.mkdirSync(\"posts\", { recursive: true });\n  fs.writeFileSync(\"posts/p.md\", \"made\");\n}\n",
+    );
+    with_session_flags(root, Flags::default(), Duration::ZERO, |live| {
+        live.no_rebuild();
+        write(live.root, "index.md", "v1\n");
+        let r = live.next_rebuild();
+        assert!(r.ok, "{:?}", r.problems);
+        assert_eq!(r.changed_paths, vec![PathBuf::from("index.md")]);
+        live.no_rebuild();
+        // A file the config writes, saved by someone else, is an edit.
+        write(live.root, "posts/p.md", "by hand");
+        let r = live.next_rebuild();
+        assert_eq!(r.changed_paths, vec![PathBuf::from("posts/p.md")]);
+        live.no_rebuild();
+    });
+}
+
+/// The same for the other ways and places a site writes from: a data file and an
+/// `eleventy.before` handler, with callbacks, promises, a rename over the target, a removed
+/// folder made again and a copy.
+#[test]
+fn what_data_files_and_handlers_write_never_rebuilds() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let root = t.path();
+    write(root, "package.json", "{\"type\":\"module\"}");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(root, "src/from/a.txt", "a");
+    write(
+        root,
+        "eleventy.config.js",
+        r#"import fs from "node:fs";
+export default function (config) {
+  config.on("eleventy.before", async () => {
+    fs.rmSync("src/made", { recursive: true, force: true });
+    await fs.promises.mkdir("src/made/deep", { recursive: true });
+    await fs.promises.writeFile("src/made/deep/p.txt", "p");
+    await new Promise((done) => fs.writeFile("src/made/c.txt", "c", done));
+    fs.writeFileSync("src/made/tmp", "r");
+    fs.renameSync("src/made/tmp", "src/made/r.txt");
+    fs.cpSync("src/from", "src/made/copy", { recursive: true });
+    fs.appendFileSync("src/made/c.txt", "c");
+    await new Promise((done) => fs.createWriteStream("src/made/s.txt").on("close", done).end("s"));
+  });
+}
+"#,
+    );
+    write(
+        root,
+        "src/_data/gen.js",
+        "import fs from \"node:fs\";\nexport default () => {\n  fs.writeFileSync(\"src/generated.txt\", \"g\");\n  return 1;\n};\n",
+    );
+    with_session(root, |live| {
+        live.no_rebuild();
+        write(
+            live.root,
+            "src/index.md",
+            "---\nlayout: base.liquid\n---\nv1\n",
+        );
+        let r = live.next_rebuild();
+        assert!(r.ok, "{:?}", r.problems);
+        assert_eq!(r.changed_paths, vec![PathBuf::from("src/index.md")]);
+        live.no_rebuild();
+    });
+}
+
+/// A file someone saves while a build is writing its own still starts a rebuild, that file
+/// included when the build wrote it first.
+#[test]
+fn a_save_during_a_build_that_writes_still_rebuilds() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let root = t.path();
+    write(root, "package.json", "{\"type\":\"module\"}");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        "import fs from \"node:fs\";\nexport default function () {\n  fs.writeFileSync(\"src/made.txt\", \"made\");\n}\n",
+    );
+    with_session_holding(root, QUIET, |live| {
+        write(
+            live.root,
+            "src/index.md",
+            "---\nlayout: base.liquid\n---\nv1\n",
+        );
+        live.next_rebuild();
+        // The session's thread is still held, as if that build were running.
+        write(live.root, "src/made.txt", "by hand");
+        let r = live.next_rebuild();
+        assert_eq!(r.changed_paths, vec![PathBuf::from("src/made.txt")]);
+    });
+}
