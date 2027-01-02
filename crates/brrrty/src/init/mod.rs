@@ -679,15 +679,9 @@ impl Settings {
                 && !k.is_empty()
                 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
+                // Unquoted, as the shell passes the value to Node.
                 let preload = k == "NODE_OPTIONS"
-                    && [
-                        "--require=",
-                        "--import=",
-                        "--loader=",
-                        "--experimental-loader=",
-                    ]
-                    .iter()
-                    .any(|f| v.trim_start_matches(['"', '\'']).starts_with(f));
+                    && !brrrty_config::preloads(&[v.replace(['"', '\''], "")]).is_empty();
                 if !preload {
                     out.vars.push(w.to_string());
                 }
@@ -817,15 +811,8 @@ fn edit_package(src: &str) -> Result<Edited, Refusal> {
                         Some(old)
                             if brrrty_config::eleventy_cli::rewritable_step(&old).is_some() =>
                         {
-                            if scripts.get(&keep).is_some() {
-                                advice.push(format!(
-                                    "scripts.{name} runs 11ty, and scripts.{keep} is taken, so Brrrty left both alone. Change scripts.{name} to \"{cmd}\" when you're ready."
-                                ));
-                                continue;
-                            }
-                            // Rename it to `name:11ty`, with the new script in front, run with
-                            // the same environment settings (`ELEVENTY_ENV=prod`), which can
-                            // change the pages.
+                            // The new script, run with the same environment settings
+                            // (`ELEVENTY_ENV=prod`), which can change the pages.
                             let step = brrrty_config::eleventy_cli::rewritable_step(&old)
                                 .unwrap_or_default();
                             let brrrty = settings(name, &step).before(cmd);
@@ -836,6 +823,13 @@ fn edit_package(src: &str) -> Result<Edited, Refusal> {
                             } else {
                                 old.replacen(&step, &brrrty, 1)
                             };
+                            if scripts.get(&keep).is_some() {
+                                advice.push(format!(
+                                    "scripts.{name} runs 11ty, and scripts.{keep} is taken, so Brrrty left both alone. Change scripts.{name} to \"{}\" when you're ready.", shown(cmd)
+                                ));
+                                continue;
+                            }
+                            // Rename it to `name:11ty`, with the new script in front.
                             let quoted = serde_json::to_string(cmd).unwrap_or_default();
                             let i = scripts
                                 .members
