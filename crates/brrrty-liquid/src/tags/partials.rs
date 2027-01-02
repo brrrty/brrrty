@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use brrrty_js::Value;
 
@@ -133,6 +134,7 @@ pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc
     if let Some(t) = r.partials.get(&path) {
         return Ok((path, t.clone()));
     }
+    r.engine.partial_parses.fetch_add(1, Ordering::Relaxed);
     let t = Rc::new(
         r.engine
             .parse(&path, &source)

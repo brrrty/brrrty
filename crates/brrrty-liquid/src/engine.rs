@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use brrrty_js::Value;
 
@@ -192,6 +193,8 @@ pub struct Engine {
     /// Paired shortcode tags whose body is passed as written, and their names.
     pub(crate) raw_shortcodes: HashMap<String, RawShortcodeFn>,
     raw_shortcode_names: Vec<String>,
+    /// How many partial and layout files renders have parsed.
+    pub(crate) partial_parses: AtomicUsize,
 }
 
 /// The most a render may write: 512 MiB.
@@ -218,6 +221,7 @@ impl Engine {
             shortcode_names: Vec::new(),
             raw_shortcodes: HashMap::new(),
             raw_shortcode_names: Vec::new(),
+            partial_parses: AtomicUsize::new(0),
         }
     }
 
@@ -261,6 +265,12 @@ impl Engine {
     /// that of 10.30.1.
     pub fn set_sizing(&mut self, rule: Sizing) {
         self.sizing = rule;
+    }
+
+    /// How many times renders have parsed a partial or layout file, for tests.
+    #[doc(hidden)]
+    pub fn partial_parses(&self) -> usize {
+        self.partial_parses.load(Ordering::Relaxed)
     }
 
     pub fn options(&self) -> &EngineOptions {
