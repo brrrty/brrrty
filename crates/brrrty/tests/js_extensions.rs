@@ -2912,3 +2912,99 @@ fn an_added_js_extension_does_not_hide_a_js_template_from_the_order_check() {
         );
     }
 }
+
+/// Two pages of a `.foo` file whose `compileOptions.permalink` function is `hook`. Each writes
+/// its `page.url` and `pagination.links`.
+fn hook_pages(hook: &str, front: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    compileOptions: {{ permalink: () => {hook} }},
+    compile: () => (d) => `${{d.page.url}} ${{d.pagination.links.join(",")}}`,
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let page = format!("---\npagination: {{ data: xs, size: 1 }}\nxs: [1, 2]\n{front}---\na{{}}\n");
+    site(&[("eleventy.config.js", &config), ("src/a.foo", &page)])
+}
+
+#[test]
+fn a_name_from_the_extensions_permalink_goes_in_the_page_number_folder() {
+    if !has_node() {
+        return;
+    }
+    let numbered = "(d) => `/n-${d.pagination.pageNumber}.css`";
+    // `pagination.links` is "/" and the name as spelled, so one from the root starts with two.
+    type Pages<'a> = [(&'a str, &'a str); 2];
+    let cases: [(&str, &str, Pages); 6] = [
+        (
+            numbered,
+            "",
+            [
+                ("n-0.css", "/n-0.css //n-0.css,//1/n-1.css"),
+                ("1/n-1.css", "/1/n-1.css //n-0.css,//1/n-1.css"),
+            ],
+        ),
+        (
+            "() => \"/same.css\"",
+            "",
+            [
+                ("same.css", "/same.css //same.css,//1/same.css"),
+                ("1/same.css", "/1/same.css //same.css,//1/same.css"),
+            ],
+        ),
+        (
+            "() => undefined",
+            "",
+            [
+                ("a.css", "/a.css /a.css,/1/a.css"),
+                ("1/a.css", "/1/a.css /a.css,/1/a.css"),
+            ],
+        ),
+        (
+            numbered,
+            "permalink: x.css\n",
+            [
+                ("n-0.css", "/n-0.css //n-0.css,//n-1.css"),
+                ("n-1.css", "/n-1.css //n-0.css,//n-1.css"),
+            ],
+        ),
+        // 11ty adds `index.html` to a folder name first, so the number goes inside it.
+        (
+            "() => \"/dir/\"",
+            "",
+            [
+                (
+                    "dir/index.html",
+                    "/dir/ //dir/index.html,//dir/1/index.html",
+                ),
+                (
+                    "dir/1/index.html",
+                    "/dir/1/ //dir/index.html,//dir/1/index.html",
+                ),
+            ],
+        ),
+        (
+            "() => ({ build: \"/m/o.css\" })",
+            "",
+            [
+                ("m/o.css", "/m/o.css //m/o.css,//m/1/o.css"),
+                ("m/1/o.css", "/m/1/o.css //m/o.css,//m/1/o.css"),
+            ],
+        ),
+    ];
+    for (hook, front, pages) in cases {
+        let t = hook_pages(hook, front);
+        let o = build(t.path());
+        assert!(o.status.success(), "{hook}: {}", text(&o));
+        for (path, want) in pages {
+            let got = fs::read_to_string(t.path().join("_site").join(path))
+                .unwrap_or_else(|e| panic!("{hook}: {path}: {e}"));
+            assert_eq!(got, want, "{hook}: {path}");
+        }
+    }
+}
