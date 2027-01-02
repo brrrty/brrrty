@@ -21811,3 +21811,36 @@ fn a_virtual_page_is_read_by_the_configs_yaml_parser() {
         }
     }
 }
+
+/// 11ty 3.1.8 and 4.0.0-alpha.10 date a handful of undated virtual templates in the same
+/// millisecond, so collections list them by path, not in the order they were added.
+#[test]
+fn undated_virtual_templates_are_listed_by_path_in_every_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  for (const n of ["h8", "g7", "f6", "e5", "d4", "c3", "b2", "a1"]) c.addTemplate(n + ".md", n, {});
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/list.njk",
+            "---\neleventyExcludeFromCollections: true\n---\n{% for p in collections.all %}{{ p.url }}{% endfor %}",
+        ),
+    ]);
+    for build in 0..10 {
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/list/index.html")).unwrap(),
+            "/a1//b2//c3//d4//e5//f6//g7//h8/",
+            "build {build}"
+        );
+    }
+}
