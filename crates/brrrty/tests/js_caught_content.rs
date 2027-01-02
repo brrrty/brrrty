@@ -12,6 +12,18 @@ const CONFIG: &str = r#"module.exports = function (c) {
     try { return item.templateContent || null; } catch (e) { return null; }
   });
   c.addFilter("plainContent", (item) => item.templateContent);
+  c.addFilter("metaContent", function (item) {
+    const html = item.templateContent;
+    let meta;
+    try { meta = JSON.parse(item.data.meta); } catch (e) { meta = { none: true }; }
+    return html + JSON.stringify(meta);
+  });
+  c.addFilter("commentContent", function (item) {
+    // nothing to catch here
+    return item.templateContent;
+  });
+  const read = (item) => { try { return item.templateContent; } catch (e) { return "none"; } };
+  c.addFilter("helperContent", (item) => read(item));
   return { dir: { input: "src" }, markdownTemplateEngine: "njk" };
 };
 "#;
@@ -112,13 +124,161 @@ fn content_read_without_a_catch_is_written() {
     if !has_node() {
         return;
     }
-    // 11ty renders the feed again, after the hub.
+    // 11ty stops here ("Tried to use templateContent too early"): its error for a Nunjucks filter
+    // hides the one that has it render the feed again. Brrrty has the content.
     let (t, ok, log) = build("", "plainContent");
     assert!(ok, "{log}");
     assert_eq!(
         fs::read_to_string(t.path().join("_site/feed.json")).unwrap(),
         ALL
     );
+}
+
+/// Build the site whose feed is the file `name`, and give what it wrote, or the log if it is refused.
+fn build_feed(name: &str, body: &str) -> Result<String, String> {
+    let front = "---\npermalink: /feed.txt\neleventyExcludeFromCollections: true\n---\n";
+    let text = if name.ends_with(".js") {
+        body.to_string()
+    } else {
+        format!("{front}{body}")
+    };
+    let config = CONFIG.replace(
+        "  return { dir",
+        "  c.addShortcode(\"caughtItems\", (items) => items.map((p) => p.url + \"=\" + read(p)).join(\"\"));\n  return { dir",
+    );
+    let (t, ok, log) = build_site(&config, "---\npermalink: false\n---\n", &[(name, &text)]);
+    if !ok {
+        assert!(!t.path().join("_site/feed.txt").exists(), "{log}");
+        return Err(log);
+    }
+    Ok(fs::read_to_string(t.path().join("_site/feed.txt")).unwrap())
+}
+
+fn written(name: &str, body: &str, expected: &str) {
+    if !has_node() {
+        return;
+    }
+    // Several builds: which page has its content first varies in Brrrty.
+    for _ in 0..3 {
+        match build_feed(name, body) {
+            Ok(text) => assert_eq!(text, expected),
+            Err(log) => panic!("refused: {log}"),
+        }
+    }
+}
+
+fn refused(name: &str, body: &str, who: &str) -> String {
+    if !has_node() {
+        return String::new();
+    }
+    let mut last = String::new();
+    for _ in 0..3 {
+        match build_feed(name, body) {
+            Ok(text) => panic!("written: {text}"),
+            Err(log) => {
+                assert!(log.contains(who) && log.contains("hub.md"), "{log}");
+                last = log;
+            }
+        }
+    }
+    last
+}
+
+// What 11ty 3.1.8 wrote for these: https://github.com/brrrty/corpus/actions/runs/53288141152 and
+// https://github.com/brrrty/corpus/actions/runs/53288333303.
+
+#[test]
+fn content_a_nunjucks_page_also_shows_itself_is_written() {
+    written(
+        "src/both.njk",
+        "{% for p in collections.all %}{{ p.url }}={{ p | safeContent | dump | safe }} {{ p.templateContent | safe }}{% endfor %}",
+        "/posts/p1/=\"<p>post 1</p>\\n\" <p>post 1</p>\n/posts/p2/=\"<p>post 2</p>\\n\" <p>post 2</p>\n/hub/=\"<p>hub</p>\\n\" <p>hub</p>\n",
+    );
+}
+
+#[test]
+fn content_a_liquid_page_also_shows_itself_is_written() {
+    written(
+        "src/both.liquid",
+        "{% for p in collections.all %}{{ p.url }}={{ p | safeContent }} {{ p.templateContent }}{% endfor %}",
+        "/posts/p1/=<p>post 1</p>\n <p>post 1</p>\n/posts/p2/=<p>post 2</p>\n <p>post 2</p>\n/hub/=<p>hub</p>\n <p>hub</p>\n",
+    );
+}
+
+#[test]
+fn a_catch_around_something_else_is_written() {
+    written(
+        "src/meta.liquid",
+        "{% for p in collections.all %}{{ p.url }}={{ p | metaContent }}{% endfor %}",
+        "/posts/p1/=<p>post 1</p>\n{\"none\":true}/posts/p2/=<p>post 2</p>\n{\"none\":true}/hub/=<p>hub</p>\n{\"none\":true}",
+    );
+}
+
+#[test]
+fn the_word_catch_in_a_comment_is_written() {
+    written(
+        "src/comment.liquid",
+        "{% for p in collections.all %}{{ p.url }}={{ p | commentContent }}{% endfor %}",
+        "/posts/p1/=<p>post 1</p>\n/posts/p2/=<p>post 2</p>\n/hub/=<p>hub</p>\n",
+    );
+}
+
+#[test]
+fn a_javascript_template_with_a_catch_around_something_else_is_written() {
+    written(
+        "src/else.11ty.js",
+        r#"module.exports = class {
+  data() { return { permalink: "/feed.txt", eleventyExcludeFromCollections: true }; }
+  render(d) {
+    let n;
+    try { n = JSON.parse(d.title).n; } catch (e) { n = "no"; }
+    return n + d.collections.all.map((p) => p.url + p.templateContent).join("");
+  }
+};"#,
+        "no/posts/p1/<p>post 1</p>\n/posts/p2/<p>post 2</p>\n/hub/<p>hub</p>\n",
+    );
+}
+
+#[test]
+fn a_catch_in_a_helper_is_refused() {
+    // 11ty writes `/hub/=none`.
+    let log = refused(
+        "src/helper.njk",
+        "{% for p in collections.all %}{{ p.url }}={{ p | helperContent | safe }}{% endfor %}",
+        "the filter `helperContent`",
+    );
+    // Without the `catch`, 11ty would stop at a Nunjucks filter's error.
+    assert!(!log.contains("remove the `catch`"), "{log}");
+    let log = refused(
+        "src/short.njk",
+        "{% caughtItems collections.all %}",
+        "the shortcode `caughtItems`",
+    );
+    assert!(!log.contains("remove the `catch`"), "{log}");
+}
+
+#[test]
+fn a_catch_in_liquid_or_a_javascript_template_is_refused() {
+    let log = refused(
+        "src/caught.liquid",
+        "{% for p in collections.all %}{{ p.url }}={{ p | helperContent }}{% endfor %}",
+        "the filter `helperContent`",
+    );
+    if has_node() {
+        assert!(log.contains("remove the `catch`"), "{log}");
+    }
+    let log = refused(
+        "src/caught.11ty.js",
+        r#"const read = (p) => { try { return p.templateContent; } catch (e) { return "none"; } };
+module.exports = class {
+  data() { return { permalink: "/feed.txt", eleventyExcludeFromCollections: true }; }
+  render(d) { return d.collections.all.map((p) => p.url + read(p)).join(""); }
+};"#,
+        "caught.11ty.js",
+    );
+    if has_node() {
+        assert!(log.contains("remove the `catch`"), "{log}");
+    }
 }
 
 /// A `nunjucks` that reads content as a template does (`READ`), or through the config's
